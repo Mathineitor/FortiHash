@@ -17,4 +17,9 @@ vault.json
 .env
 .vscode
 .idea/
+
+#Archivos de log de auditoria
+
+*.log
+audit.log
 Razon.txt

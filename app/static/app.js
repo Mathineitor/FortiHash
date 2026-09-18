@@ -2,6 +2,7 @@ let currentVaultItems = [];
 let activeMasterPassword = "";
 let autoLockTimer = null;
 let secondsRemaining = 60;
+let revealTimers = {};
 
 // Init Event Listeners
 document.addEventListener('DOMContentLoaded', () => {
@@ -16,12 +17,11 @@ function switchTab(tabName) {
     document.getElementById('tab-vault').classList.add('hidden');
     document.getElementById(`tab-${tabName}`).classList.remove('hidden');
 
-    // Actualiza qué botón se ve como activo
     document.getElementById('tabBtn-generator').classList.toggle('active', tabName === 'generator');
     document.getElementById('tabBtn-vault').classList.toggle('active', tabName === 'vault');
 
     if (tabName === 'vault' && !activeMasterPassword) {
-        showLockOverlay(true);
+        showLockOverlay(true); // no hace falta await aquí, se resuelve solo
     }
 }
 
@@ -85,7 +85,8 @@ async function unlockVault() {
     });
 
     if (!res.ok) {
-        return alert("Contraseña maestra incorrecta.");
+        const data = await res.json();
+        return alert(extractErrorMessage(data));
     }
 
     const data = await res.json();
@@ -130,15 +131,29 @@ function lockVaultSession() {
     showLockOverlay(true);
 }
 
-function showLockOverlay(show) {
-    const overlay = document.getElementById('vaultLockOverlay');
+async function showLockOverlay(show) {
     const content = document.getElementById('vaultContent');
-    if (show) {
-        overlay.classList.remove('hidden');
-        content.classList.add('hidden');
-    } else {
-        overlay.classList.add('hidden');
+    const lockOverlay = document.getElementById('vaultLockOverlay');
+    const createOverlay = document.getElementById('vaultCreateOverlay');
+
+    if (!show) {
+        lockOverlay.classList.add('hidden');
+        createOverlay.classList.add('hidden');
         content.classList.remove('hidden');
+        return;
+    }
+
+    content.classList.add('hidden');
+
+    const res = await fetch('/api/vault/status');
+    const data = await res.json();
+
+    if (data.exists) {
+        lockOverlay.classList.remove('hidden');
+        createOverlay.classList.add('hidden');
+    } else {
+        createOverlay.classList.remove('hidden');
+        lockOverlay.classList.add('hidden');
     }
 }
 
@@ -207,6 +222,48 @@ async function clearEntireVault() {
         alert("Bóveda eliminada por completo.");
         lockVaultSession();
     }
+}
+async function wipeVaultForgotPassword() {
+    const step1 = confirm("Esto borrará TODA la bóveda y la contraseña maestra actual, sin ninguna forma de recuperarlo. ¿Continuar?");
+    if (!step1) return;
+
+    const typed = prompt('Para confirmar, escribe la palabra "BORRAR" en mayúsculas:');
+    if (typed !== "BORRAR") return alert("Cancelado. No se borró nada.");
+
+    const res = await fetch('/api/vault/clear', { method: 'DELETE' });
+    if (res.ok) {
+        alert("Bóveda y contraseña maestra eliminadas por completo. Ingresa una nueva contraseña maestra para empezar de nuevo.");
+        lockVaultSession();
+    } else {
+        alert("No se pudo completar el borrado. Intenta de nuevo.");
+    }
+}
+async function createVault() {
+    const pass = document.getElementById('masterCreateInput').value;
+    const confirmPass = document.getElementById('masterCreateConfirmInput').value;
+
+    if (!pass || pass.length < 6) return alert("La contraseña maestra debe tener al menos 6 caracteres.");
+    if (pass !== confirmPass) return alert("Las contraseñas no coinciden.");
+
+    const res = await fetch('/api/vault/create', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ master_password: pass })
+    });
+
+    const data = await res.json();
+    if (!res.ok) return alert(extractErrorMessage(data));
+
+    document.getElementById('masterCreateInput').value = '';
+    document.getElementById('masterCreateConfirmInput').value = '';
+
+    activeMasterPassword = pass;
+    currentVaultItems = [];
+
+    document.getElementById('vaultCreateOverlay').classList.add('hidden');
+    document.getElementById('vaultContent').classList.remove('hidden');
+    renderVault();
+    startAutoLockTimer();
 }
 
 async function changeMasterKey() {
@@ -279,18 +336,36 @@ function escapeHtml(str) {
 function escapeJs(str) {
     return str.replace(/'/g, "\\'");
 }
-let revealTimers = {};
+
+let revealAttempts = { count: 0, lockedUntil: 0 };
 
 function revealPassword(index) {
-    const confirmPass = prompt("Vuelve a ingresar tu contraseña maestra para ver esta contraseña:");
-    if (confirmPass === null) return; // canceló
-    if (confirmPass !== activeMasterPassword) {
-        return alert("Contraseña maestra incorrecta.");
+    const now = Date.now();
+    if (revealAttempts.lockedUntil > now) {
+        const remaining = Math.ceil((revealAttempts.lockedUntil - now) / 1000);
+        return alert(`Demasiados intentos. Espera ${remaining} segundos antes de volver a intentar.`);
     }
+
+    const confirmPass = prompt("Vuelve a ingresar tu contraseña maestra para ver esta contraseña:");
+    if (confirmPass === null) return;
+
+    if (confirmPass !== activeMasterPassword) {
+        revealAttempts.count++;
+        if (revealAttempts.count % 3 === 0) {
+            const level = revealAttempts.count / 3;
+            const duration = 30 * Math.pow(2, level - 1);
+            revealAttempts.lockedUntil = Date.now() + duration * 1000;
+            alert(`Contraseña maestra incorrecta. Por seguridad, espera ${duration} segundos antes de volver a intentar.`);
+        } else {
+            alert("Contraseña maestra incorrecta.");
+        }
+        return;
+    }
+
+    revealAttempts.count = 0;
 
     const revealEl = document.getElementById(`revealed-${index}`);
     const viewBtn = document.getElementById(`viewBtn-${index}`);
-
     if (revealTimers[index]) clearTimeout(revealTimers[index]);
 
     revealEl.innerText = currentVaultItems[index].password;

@@ -162,21 +162,52 @@
         <section id="tab-vault" class="hidden">
 
             <!-- Overlay de bloqueo: pide la contraseña maestra -->
-            <div id="vaultLockOverlay" class="bg-base-800 border border-base-600 rounded p-6 space-y-4 text-center">
+            <!-- Overlay: no existe bóveda todavía -->
+            <div id="vaultCreateOverlay"
+                class="hidden bg-base-800 border border-base-600 rounded p-6 space-y-4 text-center">
+                <div class="text-3xl">🆕</div>
+                <div>
+                    <h2 class="text-base font-semibold text-slate-100">Crea tu bóveda</h2>
+                    <p class="text-xs text-slate-400 mt-1">Todavía no tienes una bóveda. Define una contraseña maestra —
+                        la vas a necesitar cada vez para desbloquearla.</p>
+                </div>
+                <div class="max-w-xs mx-auto space-y-2 text-left">
+                    <label for="masterCreateInput" class="block text-xs text-slate-400">Nueva contraseña maestra</label>
+                    <input type="password" id="masterCreateInput"
+                        class="w-full bg-base-900 border border-base-600 rounded px-3 py-2 text-sm text-white focus:outline-none focus:border-brass-500"
+                        placeholder="Mínimo 6 caracteres">
+                    <label for="masterCreateConfirmInput" class="block text-xs text-slate-400">Repite la
+                        contraseña</label>
+                    <input type="password" id="masterCreateConfirmInput"
+                        class="w-full bg-base-900 border border-base-600 rounded px-3 py-2 text-sm text-white focus:outline-none focus:border-brass-500"
+                        placeholder="Repite la contraseña">
+                    <button onclick="createVault()"
+                        class="w-full bg-ok-500 hover:brightness-110 text-base-900 font-semibold py-2 rounded text-sm">Crear
+                        bóveda</button>
+                </div>
+                <p class="text-[11px] text-slate-500">Si olvidas esta contraseña, no hay forma de recuperar lo que
+                    guardes — solo de borrar todo y empezar de nuevo.</p>
+            </div>
+
+            <!-- Overlay: ya existe bóveda, pide desbloquear -->
+            <div id="vaultLockOverlay"
+                class="hidden bg-base-800 border border-base-600 rounded p-6 space-y-4 text-center">
                 <div class="text-3xl">🔒</div>
                 <div>
                     <h2 class="text-base font-semibold text-slate-100">Bóveda bloqueada</h2>
-                    <p class="text-xs text-slate-400 mt-1">Ingresa tu contraseña maestra para desbloquear. Si es la
-                        primera vez, esa misma contraseña quedará como tu clave maestra.</p>
+                    <p class="text-xs text-slate-400 mt-1">Ingresa tu contraseña maestra para desbloquear.</p>
                 </div>
                 <div class="max-w-xs mx-auto space-y-2 text-left">
                     <label for="masterAuthInput" class="block text-xs text-slate-400">Contraseña maestra</label>
                     <input type="password" id="masterAuthInput"
                         class="w-full bg-base-900 border border-base-600 rounded px-3 py-2 text-sm text-white focus:outline-none focus:border-brass-500"
-                        placeholder="••••••••••••">
+                        placeholder="Contraseña maestra">
                     <button onclick="unlockVault()"
                         class="w-full bg-brass-500 hover:bg-brass-400 text-base-900 font-semibold py-2 rounded text-sm">Desbloquear
                         bóveda</button>
+                    <button onclick="wipeVaultForgotPassword()" class="text-[11px] text-bad-500 hover:underline mt-2">
+                        ¿Olvidaste tu contraseña maestra? Borrar todo y empezar de nuevo
+                    </button>
                 </div>
                 <p class="text-[11px] text-slate-500">La contraseña maestra nunca se guarda tal cual — solo se usa para
                     cifrar y descifrar en el momento.</p>
