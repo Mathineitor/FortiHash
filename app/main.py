@@ -8,6 +8,8 @@ from fastapi.responses import FileResponse
 from pydantic import BaseModel, Field
 from typing import List, Optional
 from pathlib import Path
+from port_analyzer.api import register_port_routes
+
 
 
 from app.FortiHash import (
@@ -22,6 +24,7 @@ app = FastAPI(
     description="(Backend)API local para generación, análisis y almacenamiento seguro de contraseñas.",
     version="2.0.0"
 )
+register_port_routes(app)
 
 # Ruta del archivo de persistencia cifrada
 BASE_DIR = Path(__file__).resolve().parent

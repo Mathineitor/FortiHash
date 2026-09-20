@@ -1,0 +1,2260 @@
+This file is a merged representation of the entire codebase, combined into a single document by Repomix.
+
+<file_summary>
+This section contains a summary of this file.
+
+<purpose>
+This file contains a packed representation of the entire repository's contents.
+It is designed to be easily consumable by AI systems for analysis, code review,
+or other automated processes.
+</purpose>
+
+<file_format>
+The content is organized as follows:
+1. This summary section
+2. Repository information
+3. Directory structure
+4. Repository files (if enabled)
+5. Multiple file entries, each consisting of:
+  - File path as an attribute
+  - Full contents of the file
+</file_format>
+
+<usage_guidelines>
+- This file should be treated as read-only. Any changes should be made to the
+  original repository files, not this packed version.
+- When processing this file, use the file path to distinguish
+  between different files in the repository.
+- Be aware that this file may contain sensitive information. Handle it with
+  the same level of security as you would the original repository.
+</usage_guidelines>
+
+<notes>
+- Some files may have been excluded based on .gitignore rules and Repomix's configuration
+- Binary files are not included in this packed representation. Please refer to the Repository Structure section for a complete list of file paths, including binary files
+- Files matching patterns in .gitignore are excluded
+- Files matching default ignore patterns are excluded
+- Files are sorted by Git change count (files with more changes are at the bottom)
+</notes>
+
+</file_summary>
+
+<directory_structure>
+app/
+  static/
+    app.js
+    index.html
+  __init__.py
+  analyzer.py
+  FortiHash.py
+  main.py
+port_analyzer/
+  __init__.py
+  api.py
+  heuristics.py
+  known_ports.py
+  scanner.py
+  test_analyzer.py
+tests/
+  __init__.py
+  test_analyzer.py
+  test_crypto.py
+.gitignore
+README.md
+requirements.txt
+</directory_structure>
+
+<files>
+This section contains the contents of the repository's files.
+
+<file path="port_analyzer/__init__.py">
+"""
+FortiHash Port Analyzer
+=======================
+Módulo de auditoría de puertos y archivos sospechosos.
+
+Uso:
+    from port_analyzer import scan_listening_ports, detect_unused_files
+"""
+
+from .known_ports import KNOWN_PORTS, CATEGORY_LABELS, RISK_LABELS
+from .heuristics import evaluate_port
+
+# Importación lazy de scanner (requiere psutil instalado)
+def __getattr__(name):
+    if name in ("scan_listening_ports", "detect_unused_files"):
+        from . import scanner
+        return getattr(scanner, name)
+    raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
+
+
+__version__ = "1.0.0"
+__all__ = [
+    "scan_listening_ports",
+    "detect_unused_files",
+    "KNOWN_PORTS",
+    "CATEGORY_LABELS",
+    "RISK_LABELS",
+    "evaluate_port",
+]
+</file>
+
+<file path="port_analyzer/api.py">
+"""
+Endpoints FastAPI para integrar el port analyzer.
+"""
+
+from fastapi import Request, HTTPException
+import logging
+
+from .scanner import scan_listening_ports, detect_unused_files
+from .known_ports import KNOWN_PORTS
+
+logger = logging.getLogger("fortihash.ports")
+
+
+def register_port_routes(app):
+
+    @app.get("/api/system/ports", tags=["Auditoría de Sistema"])
+    def api_scan_ports(request: Request):
+        result = scan_listening_ports()
+        if result.get("status") == "error":
+            logger.error(f"IP: {request.client.host} - {result.get('detail')}")
+            raise HTTPException(status_code=500, detail=result.get("detail"))
+        logger.info(
+            f"IP: {request.client.host} - Escaneo: {result['total_listening']} puertos, "
+            f"{len(result['alerts'])} alertas, {result['stats']['critical']} críticos."
+        )
+        return result
+
+    @app.get("/api/system/suspicious-files", tags=["Auditoría de Sistema"])
+    def api_scan_files(request: Request):
+        try:
+            files = detect_unused_files()
+            logger.info(f"IP: {request.client.host} - {len(files)} archivos sospechosos detectados.")
+            return {"status": "success", "files": files, "count": len(files)}
+        except Exception as e:
+            logger.error(f"Error al buscar archivos: {str(e)}")
+            raise HTTPException(status_code=500, detail=str(e))
+
+    @app.get("/api/system/ports/db-stats", tags=["Auditoría de Sistema"])
+    def api_db_stats():
+        by_os = {"windows": 0, "linux": 0, "both": 0}
+        by_risk = {"safe": 0, "review": 0, "danger": 0}
+        for info in KNOWN_PORTS.values():
+            by_os[info["os"]] = by_os.get(info["os"], 0) + 1
+            by_risk[info["risk"]] = by_risk.get(info["risk"], 0) + 1
+        return {
+            "total_known_ports": len(KNOWN_PORTS),
+            "by_os": by_os,
+            "by_risk": by_risk,
+        }
+</file>
+
+<file path="port_analyzer/heuristics.py">
+"""
+Heurísticas de revisión profunda.
+Evalúa si un puerto/proceso es legítimo más allá de "está en la lista".
+"""
+
+import sys
+from typing import Dict, List
+
+WINDOWS_SYSTEM_PROCS = {
+    "svchost.exe", "lsass.exe", "csrss.exe", "services.exe", "winlogon.exe",
+    "explorer.exe", "taskhost.exe", "taskhostw.exe", "smss.exe", "wininit.exe",
+    "rundll32.exe", "dllhost.exe", "conhost.exe", "audiodg.exe", "spoolsv.exe",
+    "System", "Registry"
+}
+
+LINUX_SYSTEM_PROCS = {
+    "systemd", "init", "kthreadd", "kworker", "ksoftirqd", "migration",
+    "sshd", "cron", "rsyslogd", "networkd", "resolved", "polkitd",
+    "dbus-daemon", "NetworkManager"
+}
+
+TRUSTED_APP_NAMES = {
+    "chrome.exe", "firefox.exe", "msedge.exe", "brave.exe", "opera.exe",
+    "code.exe", "pycharm", "pycharm64.exe", "intellij", "webstorm",
+    "telegram.exe", "discord.exe", "slack.exe", "teams.exe", "zoom.exe",
+    "whatsapp.exe", "skype.exe",
+    "steam.exe", "steamwebhelper.exe", "epicgameslauncher.exe",
+    "notion.exe", "obsidian.exe", "figma.exe",
+    "spotify.exe",
+    "docker", "dockerd", "containerd", "com.docker.backend",
+    "node", "node.exe", "python", "python.exe", "python3", "java",
+}
+
+
+def evaluate_port(port: int, port_info: Dict, process_name: str, proc_path: str = "") -> Dict:
+    reasons: List[str] = []
+    score = 0
+    verdict = "legit"
+    is_windows = sys.platform.startswith("win")
+
+    # 1. Puerto peligroso en BD
+    if port_info.get("risk") == "danger":
+        score += 70
+        verdict = "critical"
+        reasons.append("Puerto clasificado como crítico en la base de datos de amenazas.")
+
+    # 2. Categoría peligrosa
+    if port_info.get("cat") in ("suspicious", "p2p"):
+        if verdict != "critical":
+            verdict = "critical"
+        score += 50
+        reasons.append(f"Categoría de riesgo: {port_info.get('cat')} (asociado históricamente a malware o abuso).")
+
+    # 3. Puerto desconocido
+    if not port_info:
+        score += 30
+        if verdict == "legit":
+            verdict = "suspicious"
+        reasons.append(f"Puerto {port} no aparece en la base de datos de servicios conocidos.")
+
+    # 4. Puerto alto sin proceso
+    if (not process_name or process_name in ("", "Desconocido", "Oculto (Faltan permisos de SO)", "Desconocido/Privilegiado")):
+        if port > 1024:
+            score += 25
+            if verdict == "legit":
+                verdict = "suspicious"
+            reasons.append("Puerto alto (>1024) sin proceso identificable. Posible servicio oculto.")
+
+    # 5. Proceso Windows fuera de System32
+    if is_windows and process_name and proc_path:
+        proc_lower = process_name.lower()
+        path_lower = proc_path.lower().replace("\\", "/")
+        if proc_lower in WINDOWS_SYSTEM_PROCS:
+            if "/windows/system32" not in path_lower and "/windows/syswow64" not in path_lower:
+                score += 60
+                verdict = "critical"
+                reasons.append(f"⚠️ {process_name} debería estar en System32, pero está en: {proc_path}. Posible DLL hijacking o rootkit.")
+
+    # 6. Proceso Linux fuera de /usr|/bin|/sbin
+    if not is_windows and process_name and proc_path:
+        proc_lower = process_name.lower()
+        path_lower = proc_path.lower()
+        if proc_lower in {"sshd", "systemd", "cron", "rsyslogd"}:
+            if "/usr/" not in path_lower and "/bin/" not in path_lower and "/sbin/" not in path_lower:
+                score += 60
+                verdict = "critical"
+                reasons.append(f"⚠️ {process_name} está fuera de /usr o /bin: {proc_path}. Posible rootkit.")
+
+    # 7. Proceso desde carpeta temporal
+    if proc_path:
+        p = proc_path.lower().replace("\\", "/")
+        bad_paths = ["/tmp/", "c:/users/", "c:/temp", "c:/windows/temp", "appdata/local/temp", "downloads/"]
+        if is_windows and process_name:
+            proc_lower_name = process_name.lower()
+            if proc_lower_name not in TRUSTED_APP_NAMES:
+                if any(b in p for b in bad_paths):
+                    score += 35
+                    if verdict == "legit":
+                        verdict = "suspicious"
+                    reasons.append(f"Proceso ejecutándose desde ubicación temporal: {proc_path}")
+
+    # 8. Puerto alto + proceso no reconocido
+    if port >= 49152 and process_name and process_name.lower() not in TRUSTED_APP_NAMES:
+        if not port_info:
+            score += 10
+
+    # 9. Servicios marcados para revisión
+    if port_info.get("risk") == "review":
+        score += 10
+        if verdict == "legit":
+            verdict = "suspicious" if score >= 25 else "legit"
+        reasons.append("Servicio marcado para revisión manual — verifica que deba estar expuesto.")
+
+    score = min(score, 100)
+
+    return {
+        "verdict": verdict,
+        "score": score,
+        "reasons": reasons if reasons else ["Sin anomalías detectadas en la heurística."],
+        "needs_review": verdict in ("suspicious", "critical"),
+    }
+
+
+def get_known_ports_for_os(os_type: str = "both") -> List[int]:
+    return [p for p, info in KNOWN_PORTS.items() if info["os"] in ("both", os_type)]
+</file>
+
+<file path="port_analyzer/known_ports.py">
+"""
+Base de datos exhaustiva de puertos conocidos.
+Cubre servicios comunes en Windows y Linux.
+"""
+
+KNOWN_PORTS = {
+    # ========== WEB ==========
+    80:    {"proto": "tcp", "cat": "web",   "risk": "safe",    "desc": "HTTP — Servidor web no cifrado",            "os": "both"},
+    443:   {"proto": "tcp", "cat": "web",   "risk": "safe",    "desc": "HTTPS — Servidor web seguro (TLS)",          "os": "both"},
+    8080:  {"proto": "tcp", "cat": "web",   "risk": "safe",    "desc": "HTTP-Alt — Proxy / Dev web",                "os": "both"},
+    8443:  {"proto": "tcp", "cat": "web",   "risk": "safe",    "desc": "HTTPS-Alt — Panel admin web",               "os": "both"},
+    8000:  {"proto": "tcp", "cat": "web",   "risk": "safe",    "desc": "Django / Dev web (alternativa 80)",         "os": "both"},
+    8008:  {"proto": "tcp", "cat": "web",   "risk": "safe",    "desc": "HTTP-Alt (Google / Dev)",                  "os": "both"},
+    8888:  {"proto": "tcp", "cat": "web",   "risk": "safe",    "desc": "Jupyter / Dev web alternativo",             "os": "both"},
+    3000:  {"proto": "tcp", "cat": "dev",   "risk": "safe",    "desc": "Node.js / React dev server",                "os": "both"},
+    4200:  {"proto": "tcp", "cat": "dev",   "risk": "safe",    "desc": "Angular dev server",                       "os": "both"},
+    5000:  {"proto": "tcp", "cat": "dev",   "risk": "safe",    "desc": "Flask / Python dev server",                "os": "both"},
+    5173:  {"proto": "tcp", "cat": "dev",   "risk": "safe",    "desc": "Vite dev server",                          "os": "both"},
+    9000:  {"proto": "tcp", "cat": "web",   "risk": "safe",    "desc": "PHP-FPM / MinIO / SonarQube",              "os": "both"},
+
+    # ========== BASES DE DATOS ==========
+    3306:  {"proto": "tcp", "cat": "database", "risk": "review", "desc": "MySQL / MariaDB",                       "os": "both"},
+    5432:  {"proto": "tcp", "cat": "database", "risk": "review", "desc": "PostgreSQL",                            "os": "both"},
+    1433:  {"proto": "tcp", "cat": "database", "risk": "review", "desc": "Microsoft SQL Server",                  "os": "windows"},
+    1521:  {"proto": "tcp", "cat": "database", "risk": "review", "desc": "Oracle DB",                             "os": "both"},
+    27017: {"proto": "tcp", "cat": "database", "risk": "review", "desc": "MongoDB",                               "os": "both"},
+    6379:  {"proto": "tcp", "cat": "database", "risk": "review", "desc": "Redis",                                 "os": "both"},
+    9200:  {"proto": "tcp", "cat": "database", "risk": "review", "desc": "Elasticsearch",                         "os": "both"},
+    5984:  {"proto": "tcp", "cat": "database", "risk": "review", "desc": "CouchDB",                               "os": "both"},
+    8529:  {"proto": "tcp", "cat": "database", "risk": "review", "desc": "ArangoDB",                              "os": "both"},
+    9042:  {"proto": "tcp", "cat": "database", "risk": "review", "desc": "Cassandra",                             "os": "both"},
+    11211: {"proto": "tcp", "cat": "database", "risk": "review", "desc": "Memcached",                             "os": "both"},
+
+    # ========== ACCESO REMOTO / SSH / RDP ==========
+    22:    {"proto": "tcp", "cat": "remote",   "risk": "safe",   "desc": "SSH — Acceso remoto seguro Linux",       "os": "linux"},
+    23:    {"proto": "tcp", "cat": "remote",   "risk": "danger", "desc": "Telnet — INSEGURO, no debería estar activo", "os": "both"},
+    3389:  {"proto": "tcp", "cat": "remote",   "risk": "review", "desc": "RDP — Escritorio remoto Windows",      "os": "windows"},
+    5900:  {"proto": "tcp", "cat": "remote",   "risk": "review", "desc": "VNC — Escritorio remoto",              "os": "both"},
+    5985:  {"proto": "tcp", "cat": "remote",   "risk": "safe",   "desc": "WinRM HTTP (Admin remoto)",            "os": "windows"},
+    5986:  {"proto": "tcp", "cat": "remote",   "risk": "safe",   "desc": "WinRM HTTPS (Admin remoto)",           "os": "windows"},
+    2222:  {"proto": "tcp", "cat": "remote",   "risk": "safe",   "desc": "SSH alternativo",                      "os": "both"},
+
+    # ========== DNS / DHCP / NTP ==========
+    53:    {"proto": "both", "cat": "system",  "risk": "safe",   "desc": "DNS — Resolución de nombres",          "os": "both"},
+    67:    {"proto": "udp", "cat": "system",   "risk": "safe",   "desc": "DHCP Server",                          "os": "both"},
+    68:    {"proto": "udp", "cat": "system",   "risk": "safe",   "desc": "DHCP Client",                          "os": "both"},
+    123:   {"proto": "udp", "cat": "system",   "risk": "safe",   "desc": "NTP — Sincronización de hora",         "os": "both"},
+
+    # ========== SISTEMA WINDOWS ==========
+    135:   {"proto": "tcp", "cat": "system",   "risk": "review", "desc": "RPC — Microsoft RPC",                  "os": "windows"},
+    139:   {"proto": "tcp", "cat": "file_share", "risk": "review", "desc": "NetBIOS — Red Windows legacy",     "os": "windows"},
+    445:   {"proto": "tcp", "cat": "file_share", "risk": "danger", "desc": "SMB — Compartir archivos (vector de ransomware)", "os": "windows"},
+    137:   {"proto": "udp", "cat": "system",   "risk": "review", "desc": "NetBIOS Name Service",                 "os": "windows"},
+    138:   {"proto": "udp", "cat": "system",   "risk": "review", "desc": "NetBIOS Datagram",                     "os": "windows"},
+    389:   {"proto": "tcp", "cat": "system",   "risk": "review", "desc": "LDAP — Active Directory",              "os": "windows"},
+    636:   {"proto": "tcp", "cat": "system",   "risk": "review", "desc": "LDAPS — AD sobre TLS",                 "os": "windows"},
+    3268:  {"proto": "tcp", "cat": "system",   "risk": "review", "desc": "Global Catalog (AD)",                  "os": "windows"},
+    88:    {"proto": "tcp", "cat": "system",   "risk": "review", "desc": "Kerberos (AD)",                        "os": "windows"},
+
+    # ========== CORREO ==========
+    25:    {"proto": "tcp", "cat": "mail",     "risk": "safe",   "desc": "SMTP — Envío de correo",               "os": "both"},
+    110:   {"proto": "tcp", "cat": "mail",     "risk": "review", "desc": "POP3 — Recepción correo",              "os": "both"},
+    143:   {"proto": "tcp", "cat": "mail",     "risk": "review", "desc": "IMAP — Recepción correo",              "os": "both"},
+    465:   {"proto": "tcp", "cat": "mail",     "risk": "safe",   "desc": "SMTPS — SMTP sobre TLS",               "os": "both"},
+    587:   {"proto": "tcp", "cat": "mail",     "risk": "safe",   "desc": "SMTP Submission",                      "os": "both"},
+    993:   {"proto": "tcp", "cat": "mail",     "risk": "safe",   "desc": "IMAPS — IMAP sobre TLS",               "os": "both"},
+    995:   {"proto": "tcp", "cat": "mail",     "risk": "safe",   "desc": "POP3S — POP3 sobre TLS",               "os": "both"},
+
+    # ========== MENSAJERÍA / COLAS ==========
+    1883:  {"proto": "tcp", "cat": "messaging", "risk": "safe",   "desc": "MQTT — IoT messaging",                "os": "both"},
+    5672:  {"proto": "tcp", "cat": "messaging", "risk": "safe",   "desc": "RabbitMQ AMQP",                       "os": "both"},
+    15672: {"proto": "tcp", "cat": "messaging", "risk": "review", "desc": "RabbitMQ Management UI",              "os": "both"},
+    9092:  {"proto": "tcp", "cat": "messaging", "risk": "safe",   "desc": "Kafka Broker",                        "os": "both"},
+    4222:  {"proto": "tcp", "cat": "messaging", "risk": "safe",   "desc": "NATS messaging",                      "os": "both"},
+
+    # ========== VPN / PROXY ==========
+    1080:  {"proto": "tcp", "cat": "vpn",       "risk": "danger", "desc": "SOCKS proxy (común en malware)",       "os": "both"},
+    1194:  {"proto": "udp", "cat": "vpn",       "risk": "safe",   "desc": "OpenVPN",                             "os": "both"},
+    1723:  {"proto": "tcp", "cat": "vpn",       "risk": "review", "desc": "PPTP VPN (legacy)",                   "os": "both"},
+    4500:  {"proto": "udp", "cat": "vpn",       "risk": "safe",   "desc": "IPSec NAT-T",                         "os": "both"},
+    51820: {"proto": "udp", "cat": "vpn",       "risk": "safe",   "desc": "WireGuard",                           "os": "both"},
+    8123:  {"proto": "tcp", "cat": "vpn",       "risk": "safe",   "desc": "Polipo proxy",                        "os": "both"},
+
+    # ========== VOIP / STREAMING ==========
+    5060:  {"proto": "udp", "cat": "voip",      "risk": "safe",   "desc": "SIP (VoIP)",                          "os": "both"},
+    5061:  {"proto": "tcp", "cat": "voip",      "risk": "safe",   "desc": "SIP-TLS (VoIP)",                      "os": "both"},
+    554:   {"proto": "tcp", "cat": "voip",      "risk": "safe",   "desc": "RTSP (streaming)",                    "os": "both"},
+    1935:  {"proto": "tcp", "cat": "voip",      "risk": "safe",   "desc": "RTMP (streaming)",                    "os": "both"},
+
+    # ========== MONITORING / DEV ==========
+    9090:  {"proto": "tcp", "cat": "monitoring","risk": "safe",   "desc": "Prometheus / Cockpit Web",             "os": "both"},
+    9100:  {"proto": "tcp", "cat": "monitoring","risk": "safe",   "desc": "Node Exporter (Prometheus)",          "os": "both"},
+    3001:  {"proto": "tcp", "cat": "dev",       "risk": "safe",   "desc": "Grafana",                             "os": "both"},
+    5601:  {"proto": "tcp", "cat": "monitoring","risk": "review", "desc": "Kibana",                              "os": "both"},
+    8086:  {"proto": "tcp", "cat": "monitoring","risk": "review", "desc": "InfluxDB",                            "os": "both"},
+    5044:  {"proto": "tcp", "cat": "monitoring","risk": "safe",   "desc": "Logstash Beats",                      "os": "both"},
+
+    # ========== SEGURIDAD / ANTIVIRUS ==========
+    4433:  {"proto": "tcp", "cat": "security",  "risk": "safe",   "desc": "OpenVAS",                             "os": "linux"},
+    8834:  {"proto": "tcp", "cat": "security",  "risk": "safe",   "desc": "Nessus",                              "os": "both"},
+    8081:  {"proto": "tcp", "cat": "security",  "risk": "review", "desc": "DefectDojo",                          "os": "both"},
+
+    # ========== CONTAINERS / K8s ==========
+    2375:  {"proto": "tcp", "cat": "dev",       "risk": "danger", "desc": "Docker API sin TLS — EXPONERLO ES VULNERABLE", "os": "both"},
+    2376:  {"proto": "tcp", "cat": "dev",       "risk": "review", "desc": "Docker API con TLS",                  "os": "both"},
+    6443:  {"proto": "tcp", "cat": "dev",       "risk": "review", "desc": "Kubernetes API Server",               "os": "both"},
+    10250: {"proto": "tcp", "cat": "dev",       "risk": "review", "desc": "Kubelet API",                         "os": "both"},
+    10255: {"proto": "tcp", "cat": "dev",       "risk": "danger", "desc": "Kubelet read-only (info leak)",       "os": "both"},
+
+    # ========== GAMING / STREAM ==========
+    25565: {"proto": "tcp", "cat": "gaming",    "risk": "safe",   "desc": "Minecraft Server",                    "os": "both"},
+    27015: {"proto": "udp", "cat": "gaming",    "risk": "safe",   "desc": "Source Engine (CS/TF2/etc.)",         "os": "both"},
+    3074:  {"proto": "udp", "cat": "gaming",    "risk": "safe",   "desc": "Xbox Live",                           "os": "windows"},
+    3478:  {"proto": "udp", "cat": "gaming",    "risk": "safe",   "desc": "PSN / STUN",                          "os": "both"},
+
+    # ========== P2P (sospechosos por defecto) ==========
+    6881:  {"proto": "tcp", "cat": "p2p",       "risk": "danger", "desc": "BitTorrent tracker",                  "os": "both"},
+    6882:  {"proto": "tcp", "cat": "p2p",       "risk": "danger", "desc": "BitTorrent",                          "os": "both"},
+    6889:  {"proto": "tcp", "cat": "p2p",       "risk": "danger", "desc": "BitTorrent",                          "os": "both"},
+    51413: {"proto": "tcp", "cat": "p2p",       "risk": "danger", "desc": "BitTorrent",                          "os": "both"},
+
+    # ========== BACKDOORS / MALWARE CONOCIDOS ==========
+    4444:  {"proto": "tcp", "cat": "suspicious","risk": "danger", "desc": "Metasploit default / posible backdoor", "os": "both"},
+    5555:  {"proto": "tcp", "cat": "suspicious","risk": "danger", "desc": "ADB (Android Debug Bridge) / troyano", "os": "both"},
+    6667:  {"proto": "tcp", "cat": "suspicious","risk": "danger", "desc": "IRC (común en botnets)",               "os": "both"},
+    6697:  {"proto": "tcp", "cat": "suspicious","risk": "danger", "desc": "IRC TLS (botnets)",                    "os": "both"},
+    1337:  {"proto": "tcp", "cat": "suspicious","risk": "danger", "desc": "Asociado a backdoors en CTFs/malware", "os": "both"},
+    31337: {"proto": "tcp", "cat": "suspicious","risk": "danger", "desc": "elite / backdoor histórico",           "os": "both"},
+    12345: {"proto": "tcp", "cat": "suspicious","risk": "danger", "desc": "NetBus trojan / Malware conocido",     "os": "both"},
+    27374: {"proto": "tcp", "cat": "suspicious","risk": "danger", "desc": "SubSeven trojan",                     "os": "both"},
+    4950:  {"proto": "tcp", "cat": "suspicious","risk": "danger", "desc": "BackDoor.Lupathy",                    "os": "both"},
+
+    # ========== IMPRESIÓN ==========
+    515:   {"proto": "tcp", "cat": "system",     "risk": "safe",   "desc": "LPD print",                            "os": "both"},
+    631:   {"proto": "tcp", "cat": "system",     "risk": "safe",   "desc": "IPP (CUPS)",                           "os": "linux"},
+
+    # ========== LDAP / AUTH ==========
+    1812:  {"proto": "udp", "cat": "security",   "risk": "safe",   "desc": "RADIUS Auth",                          "os": "both"},
+    1813:  {"proto": "udp", "cat": "security",   "risk": "safe",   "desc": "RADIUS Acct",                          "os": "both"},
+
+    # ========== IoT / UPnP ==========
+    1900:  {"proto": "udp", "cat": "iot",        "risk": "review", "desc": "UPnP / SSDP (riesgo de exposición)",   "os": "both"},
+    5353:  {"proto": "udp", "cat": "iot",        "risk": "review", "desc": "mDNS / Bonjour",                       "os": "both"},
+    5683:  {"proto": "udp", "cat": "iot",        "risk": "safe",   "desc": "CoAP (IoT)",                           "os": "both"},
+
+    # ========== DESARROLLO / MICROSERVICIOS ==========
+    8500:  {"proto": "tcp", "cat": "dev",        "risk": "safe",   "desc": "Consul UI",                            "os": "both"},
+    8600:  {"proto": "tcp", "cat": "dev",        "risk": "safe",   "desc": "Consul DNS",                           "os": "both"},
+    4040:  {"proto": "tcp", "cat": "dev",        "risk": "safe",   "desc": "Spark UI",                             "os": "both"},
+    8088:  {"proto": "tcp", "cat": "dev",        "risk": "safe",   "desc": "Hadoop NameNode",                      "os": "both"},
+    10000: {"proto": "tcp", "cat": "dev",        "risk": "safe",   "desc": "Webmin",                               "os": "linux"},
+    50070: {"proto": "tcp", "cat": "dev",        "risk": "safe",   "desc": "Hadoop NameNode Web UI",               "os": "linux"},
+
+    # ========== OTROS COMUNES ==========
+    69:    {"proto": "udp", "cat": "system",     "risk": "review", "desc": "TFTP",                                 "os": "both"},
+    161:   {"proto": "udp", "cat": "monitoring", "risk": "safe",   "desc": "SNMP",                                 "os": "both"},
+    162:   {"proto": "udp", "cat": "monitoring", "risk": "safe",   "desc": "SNMP Trap",                            "os": "both"},
+    514:   {"proto": "udp", "cat": "system",     "risk": "safe",   "desc": "Syslog",                               "os": "both"},
+    873:   {"proto": "tcp", "cat": "system",     "risk": "review", "desc": "rsync",                                "os": "linux"},
+    2049:  {"proto": "tcp", "cat": "file_share", "risk": "review", "desc": "NFS",                                  "os": "linux"},
+}
+
+CATEGORY_LABELS = {
+    "web":        "🌐 Web",
+    "database":   "🗄️ Base de datos",
+    "remote":     "🔐 Acceso remoto",
+    "mail":       "📧 Correo",
+    "system":     "⚙️ Sistema",
+    "dev":        "🛠️ Desarrollo",
+    "messaging":  "📨 Mensajería",
+    "file_share": "📁 Archivos compartidos",
+    "voip":       "📞 VoIP/Streaming",
+    "vpn":        "🛡️ VPN/Proxy",
+    "monitoring": "📊 Monitoring",
+    "security":   "🔒 Seguridad",
+    "gaming":     "🎮 Gaming",
+    "iot":        "📡 IoT",
+    "p2p":        "⛔ P2P/Torrent",
+    "suspicious": "🚨 Sospechoso / Malware conocido",
+    "other":      "❓ Otro",
+}
+
+RISK_LABELS = {
+    "safe":   ("✅ Seguro",     "emerald"),
+    "review": ("⚠️ Revisar",    "amber"),
+    "danger": ("🚨 Crítico",    "red"),
+}
+</file>
+
+<file path="port_analyzer/scanner.py">
+"""
+Scanner principal de puertos - Lee /proc/net directamente para evitar
+el bug de psutil que confunde sockets de cliente con servidores.
+"""
+
+import sys
+import socket
+import psutil
+from typing import Dict, List, Optional
+from pathlib import Path
+
+from .known_ports import KNOWN_PORTS, CATEGORY_LABELS, RISK_LABELS
+from .heuristics import evaluate_port
+
+
+def _get_process_info(pid):
+    """Obtiene info del proceso."""
+    if pid is None or pid == 0 or pid < 0:
+        return {"name": "Kernel/Sistema", "path": "", "username": ""}
+
+    try:
+        proc = psutil.Process(pid)
+        name = proc.name()
+        try:
+            path = proc.exe()
+        except (psutil.AccessDenied, psutil.NoSuchProcess):
+            path = ""
+        try:
+            username = proc.username()
+        except (psutil.AccessDenied, psutil.NoSuchProcess):
+            username = ""
+        return {"name": name, "path": path, "username": username}
+    except psutil.NoSuchProcess:
+        return {"name": "Proceso terminado", "path": "", "username": ""}
+    except psutil.AccessDenied:
+        return {"name": "Oculto (Faltan permisos de SO)", "path": "", "username": ""}
+    except Exception:
+        return {"name": "Desconocido", "path": "", "username": ""}
+
+
+def _decode_hex_addr(addr_hex):
+    """Decodifica 'IP:PUERTO' en hex little-endian de /proc/net/tcp."""
+    ip_hex, port_hex = addr_hex.split(":")
+    port = int(port_hex, 16)
+    ip_bytes = bytes.fromhex(ip_hex)
+    if len(ip_bytes) == 4:
+        ip = ".".join(str(b) for b in reversed(ip_bytes))
+    else:
+        ip = socket.inet_ntop(socket.AF_INET6, ip_bytes)
+    return ip, port
+
+
+def _parse_proc_line(line, proto_type):
+    parts = line.split()
+    if len(parts) < 10:
+        return None
+    try:
+        local_ip, local_port = _decode_hex_addr(parts[1])
+        remote_ip, remote_port = _decode_hex_addr(parts[2])
+    except Exception:
+        return None
+    return {
+        "local_ip": local_ip,
+        "local_port": local_port,
+        "remote_ip": remote_ip,
+        "remote_port": remote_port,
+        "state": parts[3],
+        "inode": int(parts[9]),
+        "proto": proto_type,
+    }
+
+
+def _get_inode_pid_map():
+    """Mapea inodes de sockets a PIDs via /proc/[pid]/fd/."""
+    inode_map = {}
+    try:
+        for proc_dir in Path("/proc").iterdir():
+            if not proc_dir.name.isdigit():
+                continue
+            fd_dir = proc_dir / "fd"
+            if not fd_dir.exists():
+                continue
+            pid = int(proc_dir.name)
+            try:
+                for fd in fd_dir.iterdir():
+                    try:
+                        link = fd.readlink()
+                        if link.startswith("socket:["):
+                            inode = int(link[8:-1])
+                            inode_map[inode] = pid
+                    except (PermissionError, FileNotFoundError, ValueError):
+                        continue
+            except (PermissionError, FileNotFoundError):
+                continue
+    except Exception:
+        pass
+    return inode_map
+
+
+def _read_proc_net():
+    """Lee /proc/net/tcp y /proc/net/udp directamente."""
+    results = []
+    inode_pid = _get_inode_pid_map()
+
+    for proto_label, path, listen_state in [
+        ("TCP", "/proc/net/tcp", "0A"),  # 0A = LISTEN
+        ("UDP", "/proc/net/udp", None),
+    ]:
+        try:
+            with open(path, "r") as f:
+                lines = f.readlines()[1:]
+        except (FileNotFoundError, PermissionError):
+            continue
+
+        for line in lines:
+            parsed = _parse_proc_line(line, proto_label)
+            if not parsed:
+                continue
+
+            if proto_label == "TCP":
+                if parsed["state"] != listen_state:
+                    continue
+            else:
+                # UDP: solo los que NO tienen remote address
+                if parsed["remote_port"] != 0:
+                    continue
+
+            pid = inode_pid.get(parsed["inode"], 0)
+            results.append({
+                "proto": proto_label,
+                "local_ip": parsed["local_ip"],
+                "local_port": parsed["local_port"],
+                "pid": pid,
+            })
+
+    return results
+
+
+# Apps de usuario conocidas que abren puertos altos como CLIENTE
+# (Spotify, Steam, Discord, etc. hacen outbound connections que aparecen como LISTEN)
+CLIENT_APPS = {
+    "spotify", "steam", "discord", "telegram", "slack", "code",
+    "chrome", "firefox", "brave", "thunderbird", "signal", "skype",
+    "zoom", "teams", "obsidian", "transmission", "qbittorrent",
+    "deluge", "thunder", "electron", "chromium", "vivaldi", "opera",
+    "telegram-desktop", "signal-desktop", "whatsapp", "dropbox",
+    "mega", "nextcloud", "owncloud", "steamwebhelper",
+}
+
+
+def _is_client_app(pid):
+    """Detecta si el PID pertenece a una app de cliente conocida."""
+    if not pid or pid <= 0:
+        return False
+    try:
+        name = psutil.Process(pid).name().lower()
+        return name in CLIENT_APPS or any(app in name for app in CLIENT_APPS)
+    except Exception:
+        return False
+
+
+def scan_listening_ports(include_review=True):
+    """
+    Escanea servidores reales leyendo /proc/net directamente.
+    """
+    listening = []
+    debug_total = 0
+    debug_filtered = 0
+
+    # Intentar leer /proc/net primero (más confiable en Linux)
+    try:
+        listening = _read_proc_net()
+    except Exception as e:
+        # Fallback a psutil
+        try:
+            for conn in psutil.net_connections(kind="inet"):
+                debug_total += 1
+                if conn.type == socket.SOCK_STREAM and conn.status == "LISTEN":
+                    listening.append({
+                        "proto": "TCP",
+                        "local_ip": conn.laddr.ip if conn.laddr else "0.0.0.0",
+                        "local_port": conn.laddr.port if conn.laddr else 0,
+                        "pid": conn.pid or 0,
+                    })
+                elif conn.type == socket.SOCK_DGRAM and (not conn.raddr or not conn.raddr.ip):
+                    listening.append({
+                        "proto": "UDP",
+                        "local_ip": conn.laddr.ip if conn.laddr else "0.0.0.0",
+                        "local_port": conn.laddr.port if conn.laddr else 0,
+                        "pid": conn.pid or 0,
+                    })
+        except psutil.AccessDenied:
+            return {"status": "error", "detail": "Permisos insuficientes. Ejecuta con sudo."}
+        except Exception as e2:
+            return {"status": "error", "detail": str(e2)}
+
+    debug_total = len(listening)
+
+    # Construir reporte con filtrado de apps cliente
+    ports_report = []
+    alerts = []
+    stats = {"known": 0, "unknown": 0, "critical": 0, "suspicious": 0, "legit": 0}
+    seen = set()
+
+    for entry in listening:
+        port = entry["local_port"]
+        ip = entry["local_ip"]
+        pid = entry["pid"]
+        proto = entry["proto"]
+
+        # FILTRO PRINCIPAL: si es puerto alto Y el proceso es una app cliente
+        # conocida (spotify, steam, discord, etc.), es un outbound socket,
+        # NO un servidor real.
+        if port > 32768 and _is_client_app(pid):
+            debug_filtered += 1
+            continue
+
+        proc_info = _get_process_info(pid)
+        process_name = proc_info["name"]
+        process_path = proc_info["path"]
+
+        # Dedupe
+        dedupe_key = (port, proto, process_name)
+        if dedupe_key in seen:
+            debug_filtered += 1
+            continue
+        seen.add(dedupe_key)
+
+        port_info = KNOWN_PORTS.get(port, {})
+        is_known = bool(port_info)
+
+        eval_result = evaluate_port(port, port_info or {}, process_name, process_path)
+        verdict = eval_result["verdict"]
+        score = eval_result["score"]
+        reasons = eval_result["reasons"]
+
+        if is_known:
+            stats["known"] += 1
+        else:
+            stats["unknown"] += 1
+
+        if verdict == "critical":
+            stats["critical"] += 1
+        elif verdict == "suspicious":
+            stats["suspicious"] += 1
+        else:
+            stats["legit"] += 1
+
+        if verdict == "critical":
+            alerts.append({
+                "level": "critical",
+                "port": port,
+                "process": process_name,
+                "score": score,
+                "reasons": reasons,
+                "summary": f"🚨 CRÍTICO: Puerto {port} ({port_info.get('desc', 'Desconocido')}) "
+                           f"ejecutado por {process_name}. {reasons[0] if reasons else ''}"
+            })
+        elif verdict == "suspicious":
+            alerts.append({
+                "level": "warning",
+                "port": port,
+                "process": process_name,
+                "score": score,
+                "reasons": reasons,
+                "summary": f"⚠️ REVISIÓN: Puerto {port} requiere inspección. "
+                           f"Proceso: {process_name}. Score: {score}/100."
+            })
+
+        ports_report.append({
+            "port": port,
+            "ip": ip,
+            "protocol": proto,
+            "process": process_name,
+            "process_path": process_path,
+            "pid": pid,
+            "is_known": is_known,
+            "description": port_info.get("desc", "Puerto no registrado en la base de datos"),
+            "category": CATEGORY_LABELS.get(port_info.get("cat", "other"), "❓ Desconocido"),
+            "risk_level": RISK_LABELS.get(port_info.get("risk", "review"), ("⚠️ Revisar", "amber"))[0],
+            "verdict": verdict,
+            "score": score,
+            "reasons": reasons,
+            "needs_review": eval_result["needs_review"],
+        })
+
+    ports_report.sort(key=lambda x: (-x["score"], x["port"]))
+
+    return {
+        "status": "success",
+        "os": "windows" if sys.platform.startswith("win") else "linux",
+        "total_listening": len(ports_report),
+        "stats": stats,
+        "alerts": alerts,
+        "ports": ports_report,
+        "debug": {
+            "raw_listening": debug_total,
+            "filtered_out": debug_filtered,
+            "real_servers": len(ports_report),
+        }
+    }
+
+
+def detect_unused_files(watch_dirs=None):
+    """Detecta archivos 'fuera de regla' en directorios comunes."""
+    import os
+    import re
+    import time
+    from pathlib import Path
+
+    if watch_dirs is None:
+        home = Path.home()
+        watch_dirs = [str(home / "Downloads"), str(home / "Desktop")]
+        if sys.platform.startswith("win"):
+            watch_dirs += [str(Path(os.environ.get("TEMP", "C:/Temp")))]
+        else:
+            watch_dirs += ["/tmp", "/var/tmp"]
+
+    suspicious_files = []
+    random_pattern = re.compile(r"^[a-zA-Z0-9]{12,}\.(exe|sh|bat|ps1|jar|py)$")
+
+    for directory in watch_dirs:
+        dir_path = Path(directory)
+        if not dir_path.exists():
+            continue
+        try:
+            for item in dir_path.iterdir():
+                if not item.is_file():
+                    continue
+                name = item.name
+                full_path = str(item.absolute())
+
+                try:
+                    age_days = (time.time() - item.stat().st_mtime) / 86400
+                    if age_days > 30:
+                        continue
+                except Exception:
+                    continue
+
+                reasons = []
+                if random_pattern.match(name):
+                    reasons.append("Nombre aleatorio (común en malware droppers).")
+                if name.lower().endswith((".exe", ".bat", ".ps1", ".sh", ".jar")) and " " not in name:
+                    if random_pattern.match(name):
+                        reasons.append("Ejecutable con nombre aleatorio en zona de descargas.")
+
+                if reasons:
+                    suspicious_files.append({
+                        "path": full_path,
+                        "name": name,
+                        "size_bytes": item.stat().st_size,
+                        "age_days": round(age_days, 1),
+                        "reasons": reasons,
+                        "verdict": "review",
+                    })
+        except PermissionError:
+            continue
+        except Exception:
+            continue
+
+    return suspicious_files
+</file>
+
+<file path="port_analyzer/test_analyzer.py">
+"""
+Test standalone del analizador.
+Ejecuta: sudo python -m port_analyzer.test_analyzer
+o:      cd port_analyzer && sudo python test_analyzer.py
+"""
+
+from port_analyzer import scan_listening_ports, detect_unused_files
+from port_analyzer.heuristics import evaluate_port
+from port_analyzer.known_ports import KNOWN_PORTS
+
+print("=" * 70)
+print("  FORTIHASH PORT ANALYZER")
+print("=" * 70)
+
+print(f"\n📚 Base de datos: {len(KNOWN_PORTS)} puertos catalogados")
+
+# Test heurística
+print("\n🧪 Test heurística (casos simulados):")
+tests = [
+    (4444, KNOWN_PORTS[4444], "unknown.exe", "C:/Users/Downloads/random.exe"),
+    (3389, KNOWN_PORTS[3389], "svchost.exe", "C:/Windows/System32/svchost.exe"),
+    (99999, {}, "python.exe", "/tmp/server.py"),
+    (4444, KNOWN_PORTS[4444], "lsass.exe", "C:/Users/Public/lsass.exe"),
+    (80, KNOWN_PORTS[80], "nginx", "/usr/sbin/nginx"),
+]
+for port, info, proc, path in tests:
+    r = evaluate_port(port, info, proc, path)
+    print(f"   Puerto {port:>5} | {proc:<15} | verdict={r['verdict']:<10} | score={r['score']:>3}")
+
+# Escaneo real
+print("\n🔍 Escaneando servidores reales en tu sistema...")
+result = scan_listening_ports()
+
+if result["status"] == "error":
+    print(f"❌ {result['detail']}")
+    print("   Ejecuta con sudo (Linux) o como Administrador (Windows).")
+else:
+    dbg = result.get("debug", {})
+    print(f"   SO detectado: {result['os']}")
+    print(f"   Conexiones totales del sistema: {dbg.get('total_connections', '?')}")
+    print(f"   Filtradas (clientes/efímeras):  {dbg.get('filtered_out', '?')}")
+    print(f"   → Servidores reales:             {dbg.get('real_servers', result['total_listening'])}")
+    print()
+    print(f"   ✅ Legítimos: {result['stats']['legit']}")
+    print(f"   ⚠️ Sospechosos: {result['stats']['suspicious']}")
+    print(f"   🚨 Criticos: {result['stats']['critical']}")
+
+    if result["alerts"]:
+        print(f"\n🚨 {len(result['alerts'])} ALERTAS:")
+        for a in result["alerts"][:10]:
+            print(f"   [{a['level'].upper():>8}] {a['summary'][:120]}")
+
+    print(f"\n📋 Puertos detectados:")
+    for p in result["ports"]:
+        flag = {"legit": "✅", "suspicious": "⚠️ ", "critical": "🚨"}[p["verdict"]]
+        proc = (p['process'] or 'N/A')[:25]
+        print(f"   {flag} {p['port']:>5} | {p['protocol']:<3} | {proc:<25} | {p['description'][:40]}")
+
+# Archivos sospechosos
+print("\n📁 Archivos en zonas temporales:")
+files = detect_unused_files()
+if files:
+    for f in files[:5]:
+        print(f"   ⚠️ {f['name']} — {f['reasons'][0]}")
+else:
+    print("   ✅ Nada raro.")
+</file>
+
+<file path="app/__init__.py">
+
+</file>
+
+<file path="app/analyzer.py">
+import math
+import re
+import hashlib
+import requests
+from typing import Dict, Any
+
+def calculate_entropy(password: str) -> float:
+    """
+    Calcula la entropía de Shanon en bits basada en el espacio de caracteres usado.
+    Fórmula: E = L * log2(R) , Mide cuanta informacion contiene en bits . 
+    """
+    if not password:
+        return 0.0
+
+    pool_size = 0
+    if re.search(r"[a-z]", password):
+        pool_size += 26
+    if re.search(r"[A-Z]", password):
+        pool_size += 26
+    if re.search(r"[0-9]", password):
+        pool_size += 10
+    if re.search(r"[^a-zA-Z0-9]", password):
+        pool_size += 32
+
+    if pool_size == 0:
+        return 0.0
+
+    entropy = len(password) * math.log2(pool_size)
+    return round(entropy, 2)
+
+
+def analyze_strength(password: str) -> Dict[str, Any]:
+    """
+    Evalúa la fuerza de la contraseña usando Regex y Entropía.
+    """
+    entropy = calculate_entropy(password)
+    
+    has_lower = bool(re.search(r"[a-z]", password))
+    has_upper = bool(re.search(r"[A-Z]", password))
+    has_digit = bool(re.search(r"[0-9]", password))
+    has_symbol = bool(re.search(r"[^a-zA-Z0-9]", password))
+    length = len(password)
+
+    # Clasificación por entropía en bits
+    if entropy < 40:
+        score = "Débil"
+    elif entropy < 60:
+        score = "Media"
+    elif entropy < 80:
+        score = "Fuerte"
+    else:
+        score = "Excelente"
+
+    return {
+        "entropy_bits": entropy,
+        "score": score,
+        "length": length,
+        "checks": {
+            "has_lowercase": has_lower,
+            "has_uppercase": has_upper,
+            "has_digits": has_digit,
+            "has_symbols": has_symbol,
+        }
+    }
+
+
+def check_pwned_k_anonymity(password: str) -> int:
+    """
+    Consulta Have I Been Pwned usando k-Anonymity.
+    Solo envía los primeros 5 caracteres del hash SHA-1 a la API.
+    Retorna la cantidad de veces que la clave ha sido expuesta.
+    """
+    sha1_hash = hashlib.sha1(password.encode("utf-8")).hexdigest().upper()
+    prefix = sha1_hash[:5]
+    suffix = sha1_hash[5:]
+
+    url = f"https://api.pwnedpasswords.com/range/{prefix}"
+    try:
+        response = requests.get(url, timeout=5)
+        if response.status_code != 200:
+            return 0  # Si la API no responde, degradamos de forma segura
+
+        hashes = (line.split(":") for line in response.text.splitlines())
+        for h_suffix, count in hashes:
+            if h_suffix == suffix:
+                return int(count)
+        return 0
+    except requests.RequestException:
+        return 0
+</file>
+
+<file path="app/FortiHash.py">
+import base64
+import json
+import os
+import secrets
+import string
+from typing import Dict, List, Tuple
+from cryptography.fernet import Fernet, InvalidToken
+from cryptography.hazmat.primitives import hashes
+from cryptography.hazmat.primitives.kdf.pbkdf2 import PBKDF2HMAC
+
+# Constantes de Seguridad
+SALT_SIZE = 16
+PBKDF2_ITERATIONS = 600_000
+
+
+def generate_secure_password(
+    length: int = 16,
+    use_digits: bool = True,
+    use_symbols: bool = True,
+    use_uppercase: bool = True,
+) -> str:
+    """
+    Genera una contraseña usando exclusivamente el módulo secrets (CS-PRNG).
+    Garantiza que contenga al menos un carácter de cada conjunto seleccionado.
+    """
+    if length < 8:
+        raise ValueError("La longitud mínima recomendada es de 8 caracteres.")
+
+    lowercase = string.ascii_lowercase
+    digits = string.digits if use_digits else ""
+    symbols = "!@#$%^&*()_+-=[]{}|;:,.<>?" if use_symbols else ""
+    uppercase = string.ascii_uppercase if use_uppercase else ""
+
+    alphabet = lowercase + digits + symbols + uppercase
+    if not alphabet:
+        raise ValueError("Debes seleccionar al menos un tipo de carácter.")
+
+    # Asegurar al menos un carácter de cada tipo seleccionado
+    password = []
+    password.append(secrets.choice(lowercase))
+    if use_digits:
+        password.append(secrets.choice(digits))
+    if use_symbols:
+        password.append(secrets.choice(symbols))
+    if use_uppercase:
+        password.append(secrets.choice(uppercase))
+
+    # Completar el resto de la longitud deseada
+    remaining_length = length - len(password)
+    password.extend(secrets.choice(alphabet) for _ in range(remaining_length))
+
+    # Mezclar la lista de manera segura
+    secrets.SystemRandom().shuffle(password)
+    return "".join(password)
+
+
+def derive_key(master_password: str, salt: bytes) -> bytes:
+    """
+    Deriva una clave de 32 bytes criptográficamente fuerte a partir de la 
+    Contraseña Maestra usando PBKDF2HMAC con SHA-256.
+    """
+    kdf = PBKDF2HMAC(
+        algorithm=hashes.SHA256(),
+        length=32,
+        salt=salt,
+        iterations=PBKDF2_ITERATIONS,
+    )
+    # Fernet requiere que la clave esté codificada en URL-safe Base64
+    return base64.urlsafe_b64encode(kdf.derive(master_password.encode()))
+
+
+def encrypt_vault_data(master_password: str, data: List[Dict]) -> bytes:
+    """
+    Serializa los datos de la bóveda a JSON y los cifra con AES-256 (Fernet).
+    Estructura de salida: [SALT (16 bytes)] + [PAYLOAD CIFRADO].
+    """
+    salt = secrets.token_bytes(SALT_SIZE)
+    derived_key = derive_key(master_password, salt)
+    fernet = Fernet(derived_key)
+
+    json_payload = json.dumps(data).encode("utf-8")
+    encrypted_payload = fernet.encrypt(json_payload)
+
+    # Prepend del salt al inicio del bloque binario
+    return salt + encrypted_payload
+
+
+def decrypt_vault_data(master_password: str, encrypted_bytes: bytes) -> List[Dict]:
+    """
+    Extrae el salt del bloque binario, deriva la clave y desencripta el payload JSON.
+    Retorna la lista de credenciales o lanza una excepción en caso de clave incorrecta.
+    """
+    if len(encrypted_bytes) <= SALT_SIZE:
+        raise ValueError("El archivo cifrado está corrupto o inválido.")
+
+    # Extraer el salt original y el payload
+    salt = encrypted_bytes[:SALT_SIZE]
+    encrypted_payload = encrypted_bytes[SALT_SIZE:]
+
+    derived_key = derive_key(master_password, salt)
+    fernet = Fernet(derived_key)
+
+    try:
+        decrypted_payload = fernet.decrypt(encrypted_payload)
+        return json.loads(decrypted_payload.decode("utf-8"))
+    except InvalidToken:
+        raise ValueError("Contraseña maestra incorrecta o datos alterados.")
+</file>
+
+<file path="tests/__init__.py">
+
+</file>
+
+<file path="tests/test_analyzer.py">
+from app.analyzer import analyze_strength, check_pwned_k_anonymity
+
+def test_analyzer():
+    # Test de contraseña débil común
+    weak_res = analyze_strength("011001")
+    print(f"[+] '011001' -> Entropía: {weak_res['entropy_bits']} bits | Score: {weak_res['score']}")
+    
+    pwned_count = check_pwned_k_anonymity("011001")
+    print(f"[!] '011001' filtrada en brechas: {pwned_count} veces.")
+
+    # Test de contraseña fuerte
+    strong_res = analyze_strength("xK9#mP2$vL8@qW1!")
+    print(f"[+] Fuerte -> Entropía: {strong_res['entropy_bits']} bits | Score: {strong_res['score']}")
+    
+    pwned_count2 = check_pwned_k_anonymity("xK9#mP2$vL8@qW1!")
+    print(f"[!] 'xK9#mP2$vL8@qW1!' filtrada en brechas: {pwned_count2} veces.")
+
+if __name__ == "__main__":
+    test_analyzer()
+</file>
+
+<file path="tests/test_crypto.py">
+from app.FortiHash import (
+    generate_secure_password,
+    encrypt_vault_data,
+    decrypt_vault_data,
+)
+
+def test_flow():
+    # 1. Probar Generación
+    pwd = generate_secure_password(length=16)
+    print(f"[+] Contraseña generada: {pwd}")
+
+    # 2. Datos simulados
+    master_key = "MiClaveSuperSegura123!"
+    vault_sample = [{"service": "GitHub", "username": "user", "password": pwd}]
+
+    # 3. Cifrar
+    encrypted_blob = encrypt_vault_data(master_key, vault_sample)
+    print(f"[+] Bóveda Cifrada (Primeros bytes en Hex): {encrypted_blob[:32].hex()}...")
+
+    # 4. Descifrar con clave correcta
+    decrypted = decrypt_vault_data(master_key, encrypted_blob)
+    assert decrypted == vault_sample
+    print("[+] Test de Descifrado Exitoso: Los datos coinciden.")
+
+    # 5. Descifrar con clave incorrecta
+    try:
+        decrypt_vault_data("ClaveErronea", encrypted_blob)
+    except ValueError as e:
+        print(f"[+] Control de Error Exitoso: {e}")
+
+if __name__ == "__main__":
+    test_flow()
+</file>
+
+<file path="requirements.txt">
+annotated-doc==0.0.5
+annotated-types==0.8.0
+anyio==4.15.1
+certifi==2026.7.22
+cffi==2.1.1
+charset-normalizer==3.5.1
+click==8.5.0
+cryptography==50.0.1
+fastapi==0.141.1
+h11==0.16.0
+idna==3.19
+pycparser==3.0
+pydantic==2.13.5
+pydantic_core==2.46.5
+requests==2.34.2
+starlette==1.6.0
+typing-inspection==0.4.4
+typing_extensions==4.16.0
+urllib3==2.7.0
+uvicorn==0.52.4
+psutil==7.2.2
+</file>
+
+<file path="app/static/index.html">
+<!DOCTYPE html>
+<html lang="es" class="dark">
+
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>FortiHash — Gestor de Contraseñas Local</title>
+    <script src="https://cdn.tailwindcss.com"></script>
+    <link rel="preconnect" href="https://fonts.googleapis.com">
+    <link
+        href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=JetBrains+Mono:wght@400;500;600&display=swap"
+        rel="stylesheet">
+    <script>
+        tailwind.config = {
+            darkMode: 'class',
+            theme: {
+                extend: {
+                    fontFamily: {
+                        sans: ['Inter', 'system-ui', 'sans-serif'],
+                        mono: ['JetBrains Mono', 'monospace'],
+                    },
+                    colors: {
+                        base: { 900: '#0B0F14', 800: '#121821', 700: '#1A222E', 600: '#2A3441' },
+                        brass: { 500: '#C89B4A', 400: '#DAB268', 300: '#E9CE9B' },
+                        data: { 500: '#5FB3B3', 400: '#7FC6C6' },
+                        ok: { 500: '#4CAF7D' },
+                        warn: { 500: '#D9A441' },
+                        bad: { 500: '#E0605A' },
+                    }
+                }
+            }
+        }
+    </script>
+    <style>
+        .data-text {
+            font-family: 'JetBrains Mono', monospace;
+            letter-spacing: 0.02em;
+        }
+
+        input:focus-visible,
+        button:focus-visible,
+        select:focus-visible,
+        textarea:focus-visible {
+            outline: 2px solid #C89B4A;
+            outline-offset: 2px;
+        }
+
+        .tab-btn {
+            border-bottom: 2px solid transparent;
+        }
+
+        .tab-btn.active {
+            border-bottom-color: #C89B4A;
+            color: #DAB268;
+        }
+
+        ::-webkit-scrollbar {
+            width: 8px;
+        }
+
+        ::-webkit-scrollbar-thumb {
+            background: #2A3441;
+            border-radius: 4px;
+        }
+    </style>
+</head>
+
+<body class="bg-base-900 text-slate-200 min-h-screen font-sans antialiased">
+
+    <!-- Franja de estado: fase de prueba -->
+    <div
+        class="bg-warn-500/10 border-b border-warn-500/30 text-warn-500 text-xs md:text-sm py-2 px-4 md:px-8 flex items-center justify-center gap-2 text-center">
+        <span>⚠</span>
+        <span><strong>Fase de prueba (Beta).</strong> Los datos se guardan solo en tu equipo. Aún puede haber errores —
+            evita usarlo como tu único gestor de contraseñas por ahora.</span>
+    </div>
+
+    <div class="max-w-3xl mx-auto p-4 md:p-8 space-y-6">
+
+        <!-- Header -->
+        <header class="border-b border-base-600 pb-5 flex flex-col sm:flex-row sm:justify-between sm:items-end gap-3">
+            <div>
+                <div class="flex items-center gap-2">
+                    <span class="text-2xl">🔐</span>
+                    <h1 class="text-2xl font-bold text-brass-400 tracking-tight">FortiHash</h1>
+                    <span
+                        class="text-[10px] uppercase tracking-wide bg-brass-500/15 text-brass-400 border border-brass-500/30 px-2 py-0.5 rounded">Beta</span>
+                </div>
+                <p class="text-sm text-slate-400 mt-1">Genera, revisa y guarda tus contraseñas — todo cifrado y solo en
+                    tu computadora.</p>
+            </div>
+            <span
+                class="text-xs bg-ok-500/10 text-ok-500 border border-ok-500/30 px-3 py-1.5 rounded-full whitespace-nowrap">
+                ● Ejecutándose en 127.0.0.1 (nada sale de tu equipo)
+            </span>
+        </header>
+
+        <!-- Tabs -->
+        <nav class="flex gap-6 border-b border-base-600 text-sm">
+            <button onclick="switchTab('generator')" id="tabBtn-generator"
+                class="tab-btn active pb-2 font-medium text-slate-200">Crear y revisar una contraseña</button>
+            <button onclick="switchTab('vault')" id="tabBtn-vault"
+                class="tab-btn pb-2 font-medium text-slate-400">Bóveda cifrada</button>
+        </nav>
+
+        <!-- ============ TAB: GENERADOR / ANALIZADOR ============ -->
+        <section id="tab-generator" class="bg-base-800 border border-base-600 rounded p-5 space-y-4">
+            <div>
+                <h2 class="text-base font-semibold text-slate-100">Crear y revisar una contraseña</h2>
+                <p class="text-xs text-slate-400 mt-0.5">Genera una contraseña aleatoria o pega una que ya usas para ver
+                    qué tan segura es.</p>
+            </div>
+
+            <div>
+                <label for="passInput" class="block text-xs mb-1 text-slate-400">Contraseña</label>
+                <div class="flex gap-2">
+                    <input type="text" id="passInput"
+                        class="w-full bg-base-900 border border-base-600 rounded px-3 py-2 text-sm text-white data-text focus:outline-none focus:border-brass-500"
+                        placeholder="Escribe una contraseña o genera una nueva">
+                    <button onclick="copyToClipboard(document.getElementById('passInput').value)"
+                        class="bg-base-700 hover:bg-base-600 border border-base-600 text-slate-200 px-3 py-2 rounded text-xs shrink-0">Copiar</button>
+                </div>
+            </div>
+
+            <div class="space-y-3 text-xs border-t border-base-600 pt-3">
+                <div class="flex justify-between items-center">
+                    <span class="text-slate-400">Longitud</span>
+                    <span class="text-brass-400 data-text font-medium" id="lengthVal">16</span>
+                </div>
+                <input type="range" id="lengthRange" min="8" max="64" value="16" class="w-full accent-brass-500"
+                    oninput="document.getElementById('lengthVal').innerText = this.value">
+                <div class="grid grid-cols-3 gap-2 pt-1 text-slate-300">
+                    <label class="flex items-center gap-1.5"><input type="checkbox" id="chkDigits"
+                            class="accent-brass-500" checked> Números</label>
+                    <label class="flex items-center gap-1.5"><input type="checkbox" id="chkSymbols"
+                            class="accent-brass-500" checked> Símbolos</label>
+                    <label class="flex items-center gap-1.5"><input type="checkbox" id="chkUpper"
+                            class="accent-brass-500" checked> Mayúsculas</label>
+                </div>
+                <button onclick="generatePassword()"
+                    class="w-full mt-2 bg-brass-500 text-base-900 font-semibold py-2 rounded hover:bg-brass-400 transition">Generar
+                    contraseña aleatoria</button>
+            </div>
+
+            <div id="metricsArea" class="border-t border-base-600 pt-3 space-y-2 text-xs hidden">
+                <div class="flex justify-between items-baseline">
+                    <span class="text-slate-400">Entropía: <strong id="entropyVal"
+                            class="data-text text-data-400">0</strong> bits</span>
+                    <span class="text-slate-400">Fuerza: <strong id="scoreVal" class="text-slate-100">-</strong></span>
+                </div>
+                <div class="w-full bg-base-600 h-1.5 rounded-full overflow-hidden">
+                    <div id="entropyBar" class="h-full bg-bad-500 w-0 transition-all duration-300"></div>
+                </div>
+                <p class="text-[11px] text-slate-500">La entropía mide qué tan difícil es de adivinar. A más bits, más
+                    segura.</p>
+                <div id="pwnedAlert"
+                    class="p-2 rounded bg-bad-500/10 border border-bad-500/40 text-bad-500 text-xs hidden"></div>
+            </div>
+        </section>
+
+        <!-- ============ TAB: BÓVEDA ============ -->
+        <section id="tab-vault" class="hidden">
+
+            <!-- Overlay de bloqueo: pide la contraseña maestra -->
+            <!-- Overlay: no existe bóveda todavía -->
+            <div id="vaultCreateOverlay"
+                class="hidden bg-base-800 border border-base-600 rounded p-6 space-y-4 text-center">
+                <div class="text-3xl">🆕</div>
+                <div>
+                    <h2 class="text-base font-semibold text-slate-100">Crea tu bóveda</h2>
+                    <p class="text-xs text-slate-400 mt-1">Todavía no tienes una bóveda. Define una contraseña maestra —
+                        la vas a necesitar cada vez para desbloquearla.</p>
+                </div>
+                <div class="max-w-xs mx-auto space-y-2 text-left">
+                    <label for="masterCreateInput" class="block text-xs text-slate-400">Nueva contraseña maestra</label>
+                    <input type="password" id="masterCreateInput"
+                        class="w-full bg-base-900 border border-base-600 rounded px-3 py-2 text-sm text-white focus:outline-none focus:border-brass-500"
+                        placeholder="Mínimo 6 caracteres">
+                    <label for="masterCreateConfirmInput" class="block text-xs text-slate-400">Repite la
+                        contraseña</label>
+                    <input type="password" id="masterCreateConfirmInput"
+                        class="w-full bg-base-900 border border-base-600 rounded px-3 py-2 text-sm text-white focus:outline-none focus:border-brass-500"
+                        placeholder="Repite la contraseña">
+                    <button onclick="createVault()"
+                        class="w-full bg-ok-500 hover:brightness-110 text-base-900 font-semibold py-2 rounded text-sm">Crear
+                        bóveda</button>
+                </div>
+                <p class="text-[11px] text-slate-500">Si olvidas esta contraseña, no hay forma de recuperar lo que
+                    guardes — solo de borrar todo y empezar de nuevo.</p>
+            </div>
+
+            <!-- Overlay: ya existe bóveda, pide desbloquear -->
+            <div id="vaultLockOverlay"
+                class="hidden bg-base-800 border border-base-600 rounded p-6 space-y-4 text-center">
+                <div class="text-3xl">🔒</div>
+                <div>
+                    <h2 class="text-base font-semibold text-slate-100">Bóveda bloqueada</h2>
+                    <p class="text-xs text-slate-400 mt-1">Ingresa tu contraseña maestra para desbloquear.</p>
+                </div>
+                <div class="max-w-xs mx-auto space-y-2 text-left">
+                    <label for="masterAuthInput" class="block text-xs text-slate-400">Contraseña maestra</label>
+                    <input type="password" id="masterAuthInput"
+                        class="w-full bg-base-900 border border-base-600 rounded px-3 py-2 text-sm text-white focus:outline-none focus:border-brass-500"
+                        placeholder="Contraseña maestra">
+                    <button onclick="unlockVault()"
+                        class="w-full bg-brass-500 hover:bg-brass-400 text-base-900 font-semibold py-2 rounded text-sm">Desbloquear
+                        bóveda</button>
+                    <button onclick="wipeVaultForgotPassword()" class="text-[11px] text-bad-500 hover:underline mt-2">
+                        ¿Olvidaste tu contraseña maestra? Borrar todo y empezar de nuevo
+                    </button>
+                </div>
+                <p class="text-[11px] text-slate-500">La contraseña maestra nunca se guarda tal cual — solo se usa para
+                    cifrar y descifrar en el momento.</p>
+            </div>
+
+            <!-- Contenido desbloqueado -->
+            <div id="vaultContent" class="hidden space-y-5">
+
+                <!-- Barra de sesión -->
+                <div
+                    class="bg-base-800 border border-base-600 rounded px-4 py-2.5 flex items-center justify-between text-xs">
+                    <span class="text-slate-400">Sesión activa — se bloqueará automáticamente en <strong
+                            id="sessionTimer" class="data-text text-brass-400">60s</strong></span>
+                    <div class="flex gap-2">
+                        <button onclick="lockVaultSession()"
+                            class="bg-base-700 hover:bg-base-600 border border-base-600 text-slate-300 px-2.5 py-1 rounded">Bloquear
+                            sesión</button>
+                        <button onclick="changeMasterKey()"
+                            class="bg-base-700 hover:bg-base-600 border border-base-600 text-slate-300 px-2.5 py-1 rounded">Cambiar
+                            contraseña maestra</button>
+                    </div>
+                </div>
+
+                <!-- Formulario para Guardar -->
+                <div class="bg-base-800 border border-base-600 rounded p-5 space-y-3">
+                    <h2 class="text-base font-semibold text-slate-100">Guardar una credencial</h2>
+                    <p class="text-xs text-slate-400 -mt-1">Completa servicio, usuario, la contraseña a guardar y una
+                        breve descripción.</p>
+
+                    <div class="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                        <div class="space-y-1">
+                            <label for="inputService" class="block text-[11px] text-slate-400">Servicio</label>
+                            <input type="text" id="inputService" placeholder="Ej. GitHub, Gmail, Banco"
+                                class="w-full bg-base-900 border border-base-600 rounded px-3 py-1.5 text-xs text-white">
+                        </div>
+                        <div class="space-y-1">
+                            <label for="inputUser" class="block text-[11px] text-slate-400">Usuario o correo</label>
+                            <input type="text" id="inputUser" placeholder="usuario@ejemplo.com"
+                                class="w-full bg-base-900 border border-base-600 rounded px-3 py-1.5 text-xs text-white">
+                        </div>
+                        <div class="space-y-1">
+                            <label for="inputPass" class="block text-[11px] text-slate-400">Contraseña a guardar</label>
+                            <input type="text" id="inputPass" placeholder="Contraseña de esta cuenta"
+                                class="w-full bg-base-900 border border-base-600 rounded px-3 py-1.5 text-xs text-white data-text">
+                        </div>
+                        <div class="space-y-1">
+                            <label for="inputDesc" class="block text-[11px] text-slate-400">Descripción</label>
+                            <input type="text" id="inputDesc" placeholder="Ej. Cuenta personal, correo de trabajo"
+                                class="w-full bg-base-900 border border-base-600 rounded px-3 py-1.5 text-xs text-white">
+                        </div>
+                    </div>
+
+                    <button onclick="saveNewCredential()"
+                        class="w-full mt-1 bg-ok-500 hover:brightness-110 text-base-900 font-semibold py-2 rounded text-xs transition">Guardar
+                        credencial</button>
+                </div>
+
+                <!-- Lista de Registros -->
+                <div class="bg-base-800 border border-base-600 rounded p-5 space-y-3">
+                    <div class="flex items-center justify-between">
+                        <h2 class="text-base font-semibold text-slate-100">Tus credenciales</h2>
+                        <span class="text-[11px] text-slate-500">Solo puedes copiarlas, no verlas en texto</span>
+                    </div>
+                    <div id="vaultItemsContainer" class="space-y-2 max-h-64 overflow-y-auto"></div>
+                </div>
+
+                <!-- Zona de peligro -->
+                <div class="bg-bad-500/5 border border-bad-500/30 rounded p-5 space-y-3">
+                    <h2 class="text-sm font-semibold text-bad-500">Zona de peligro</h2>
+                    <p class="text-[11px] text-slate-400">Borrar una credencial individual se hace desde el botón
+                        "Borrar" de cada tarjeta arriba. La opción de aquí borra la bóveda completa — solo para
+                        emergencias extremas.</p>
+                    <button onclick="clearEntireVault()"
+                        class="w-full bg-bad-500 hover:brightness-110 text-white font-semibold py-2 rounded text-xs transition">Borrar
+                        TODA la bóveda permanentemente</button>
+                </div>
+            </div>
+        </section>
+
+        <footer class="text-center text-[11px] text-slate-600 pt-2 pb-4">
+            FortiHash — herramienta local de código abierto en desarrollo. Todo el cifrado ocurre en tu equipo.
+        </footer>
+    </div>
+
+    <script src="/static/app.js"></script>
+</body>
+
+</html>
+</file>
+
+<file path="README.md">
+FortiHash
+Descripción del Proyecto
+FortiHash es una aplicación diseñada para la gestión segura de contraseñas y datos sensibles. Su objetivo es proporcionar un entorno confiable y aislado para la generación, análisis y validación de credenciales, integrando prácticas modernas de ciberseguridad con una arquitectura modular y mantenible.
+
+El proyecto combina cifrado AES‑256, derivación de claves mediante PBKDF2, análisis de entropía de contraseñas y verificación de filtraciones con el protocolo de privacidad k‑Anonymity de Have I Been Pwned.
+
+Estructura del Repositorio
+plaintext
+FortiHash/
+│
+├── app/
+│   ├── __init__.py
+│   ├── main.py              # Configuración y servidor FastAPI (localhost only)
+│   ├── crypto_engine.py     # Generación criptográfica y cifrado AES-256
+│   ├── analyzer.py          # Expresiones regulares y cálculo de entropía
+│   ├── hibp_client.py       # Cliente para HIBP usando k-Anonymity
+│   └── static/
+│       ├── index.html       # UI del Dashboard
+│       ├── styles.css       # Estilos (CSS / Tailwind)
+│       └── app.js           # Lógica del cliente y peticiones fetch
+│
+├── tests/                   # Pruebas unitarias para motores de seguridad
+│   ├── test_crypto.py
+│   └── test_analyzer.py
+│
+├── .gitignore               # Exclusión de entornos, cachés y archivos cifrados
+├── CONTRIBUTING.md          # Guía para colaboradores
+├── LICENSE                  # Licencia de código abierto (MIT)
+├── README.md                # Documentación técnica del proyecto
+└── requirements.txt         # Dependencias del proyecto
+
+Características Principales
+Cifrado AES‑256 con claves derivadas mediante PBKDF2HMAC.
+
+Servidor local aislado en 127.0.0.1 para evitar exposición en red.
+
+Generación aleatoria segura con la librería estándar secrets.
+
+Validación de contraseñas mediante expresiones regulares y cálculo de entropía.
+
+Consulta a Have I Been Pwned usando k‑Anonymity para proteger la privacidad.
+
+Pruebas unitarias que garantizan la fiabilidad del motor criptográfico y del analizador.
+
+Interfaz web ligera con HTML, CSS y JavaScript para interacción básica.
+
+Requisitos Previos
+Python 3.10 o superior
+
+Git instalado
+
+Librerías: cryptography, fastapi, uvicorn, pydantic, requests
+
+Instalación y Configuración
+Clonar el repositorio:
+
+bash
+git clone         
+cd FortiHash
+Crear y activar entorno virtual:
+
+bash
+python3 -m venv venv
+source venv/bin/activate
+Instalar dependencias:
+
+bash
+pip install -r requirements.txt
+Ejecución del Servidor
+Inicia el servidor en modo local:
+
+bash
+uvicorn app.main:app --host 127.0.0.1 --port 8000
+Accede a la interfaz en http://127.0.0.1:8000.
+
+Seguridad y Privacidad
+El servidor escucha únicamente en 127.0.0.1.
+
+Las contraseñas nunca se almacenan en texto plano.
+
+La clave derivada se mantiene solo durante la sesión activa.
+
+La verificación en HIBP se realiza con k‑Anonymity, enviando únicamente los primeros 5 caracteres del hash SHA‑1.
+</file>
+
+<file path="app/static/app.js">
+let currentVaultItems = [];
+let activeMasterPassword = "";
+let autoLockTimer = null;
+let secondsRemaining = 60;
+let revealTimers = {};
+
+// Init Event Listeners
+document.addEventListener('DOMContentLoaded', () => {
+    document.getElementById('passInput').addEventListener('input', (e) => {
+        if (e.target.value.length > 0) analyzePassword(e.target.value);
+    });
+});
+
+// Switch Tabs
+function switchTab(tabName) {
+    document.getElementById('tab-generator').classList.add('hidden');
+    document.getElementById('tab-vault').classList.add('hidden');
+    document.getElementById(`tab-${tabName}`).classList.remove('hidden');
+
+    document.getElementById('tabBtn-generator').classList.toggle('active', tabName === 'generator');
+    document.getElementById('tabBtn-vault').classList.toggle('active', tabName === 'vault');
+
+    if (tabName === 'vault' && !activeMasterPassword) {
+        showLockOverlay(true); // no hace falta await aquí, se resuelve solo
+    }
+}
+
+// ------------------------------------------------------------------
+// Generador y Analizador
+// ------------------------------------------------------------------
+async function generatePassword() {
+    const payload = {
+        length: parseInt(document.getElementById('lengthRange').value),
+        use_digits: document.getElementById('chkDigits').checked,
+        use_symbols: document.getElementById('chkSymbols').checked,
+        use_uppercase: document.getElementById('chkUpper').checked
+    };
+
+    const res = await fetch('/api/generate', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(payload)
+    });
+    const data = await res.json();
+    document.getElementById('passInput').value = data.password;
+    analyzePassword(data.password);
+}
+
+async function analyzePassword(password) {
+    const res = await fetch('/api/analyze', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ password })
+    });
+    const data = await res.json();
+
+    document.getElementById('metricsArea').classList.remove('hidden');
+    document.getElementById('entropyVal').innerText = data.entropy_bits;
+    document.getElementById('scoreVal').innerText = data.score;
+
+    const bar = document.getElementById('entropyBar');
+    const percentage = Math.min((data.entropy_bits / 100) * 100, 100);
+    bar.style.width = `${percentage}%`;
+
+    const alertBox = document.getElementById('pwnedAlert');
+    if (data.pwned_count > 0) {
+        alertBox.innerText = `⚠️ Filtrada ${data.pwned_count.toLocaleString()} veces en brechas de seguridad.`;
+        alertBox.classList.remove('hidden');
+    } else {
+        alertBox.classList.add('hidden');
+    }
+}
+
+// ------------------------------------------------------------------
+// Bóveda Cifrada (Sesión + Auto-lock)
+// ------------------------------------------------------------------
+async function unlockVault() {
+    const master = document.getElementById('masterAuthInput').value;
+    if (!master) return alert("Ingresa tu contraseña maestra.");
+
+    const res = await fetch('/api/vault/unlock', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ master_password: master })
+    });
+
+    if (!res.ok) {
+        const data = await res.json();
+        return alert(extractErrorMessage(data));
+    }
+
+    const data = await res.json();
+    activeMasterPassword = master;
+    currentVaultItems = data.items || [];
+    document.getElementById('masterAuthInput').value = '';
+
+    showLockOverlay(false);
+    renderVault();
+    startAutoLockTimer();
+}
+
+function startAutoLockTimer() {
+    stopAutoLockTimer();
+    secondsRemaining = 60;
+    updateTimerDisplay();
+
+    autoLockTimer = setInterval(() => {
+        secondsRemaining--;
+        updateTimerDisplay();
+
+        if (secondsRemaining <= 0) {
+            lockVaultSession();
+            alert("La sesión de la bóveda ha expirado (60s). Vuelve a ingresar tu clave maestra.");
+        }
+    }, 1000);
+}
+
+function stopAutoLockTimer() {
+    if (autoLockTimer) clearInterval(autoLockTimer);
+}
+
+function updateTimerDisplay() {
+    const timerElem = document.getElementById('sessionTimer');
+    if (timerElem) timerElem.innerText = `${secondsRemaining}s`;
+}
+
+function lockVaultSession() {
+    stopAutoLockTimer();
+    activeMasterPassword = "";
+    currentVaultItems = [];
+    showLockOverlay(true);
+}
+
+async function showLockOverlay(show) {
+    const content = document.getElementById('vaultContent');
+    const lockOverlay = document.getElementById('vaultLockOverlay');
+    const createOverlay = document.getElementById('vaultCreateOverlay');
+
+    if (!show) {
+        lockOverlay.classList.add('hidden');
+        createOverlay.classList.add('hidden');
+        content.classList.remove('hidden');
+        return;
+    }
+
+    content.classList.add('hidden');
+
+    const res = await fetch('/api/vault/status');
+    const data = await res.json();
+
+    if (data.exists) {
+        lockOverlay.classList.remove('hidden');
+        createOverlay.classList.add('hidden');
+    } else {
+        createOverlay.classList.remove('hidden');
+        lockOverlay.classList.add('hidden');
+    }
+}
+
+async function saveNewCredential() {
+    if (!activeMasterPassword) return alert("La sesión está bloqueada.");
+
+    const service = document.getElementById('inputService').value;
+    const username = document.getElementById('inputUser').value;
+    const password = document.getElementById('inputPass').value;
+    const description = document.getElementById('inputDesc').value;
+
+    if (!service || !username || !password) {
+        return alert("Completa el servicio, correo/usuario y la contraseña.");
+    }
+
+    currentVaultItems.push({ service, username, password, description });
+
+    const res = await fetch('/api/vault/save', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+            master_password: activeMasterPassword,
+            items: currentVaultItems
+        })
+    });
+
+    if (res.ok) {
+        alert("¡Credencial cifrada y guardada!");
+        document.getElementById('inputService').value = '';
+        document.getElementById('inputUser').value = '';
+        document.getElementById('inputPass').value = '';
+        document.getElementById('inputDesc').value = '';
+        renderVault();
+        startAutoLockTimer(); // Reiniciar el temporizador tras una acción
+    } else {
+        alert("Error al guardar la credencial.");
+    }
+}
+
+async function deleteSingleItem(index) {
+    if (!confirm("¿Eliminar este registro de la bóveda?")) return;
+
+    currentVaultItems.splice(index, 1);
+
+    const res = await fetch('/api/vault/save', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+            master_password: activeMasterPassword,
+            items: currentVaultItems
+        })
+    });
+
+    if (res.ok) {
+        renderVault();
+        startAutoLockTimer();
+    }
+}
+
+async function clearEntireVault() {
+    const confirmDelete = confirm("¿ESTÁS SEGURO? Esto eliminará PERMANENTEMENTE toda la bóveda.");
+    if (!confirmDelete) return;
+
+    const res = await fetch('/api/vault/clear', { method: 'DELETE' });
+    if (res.ok) {
+        alert("Bóveda eliminada por completo.");
+        lockVaultSession();
+    }
+}
+async function wipeVaultForgotPassword() {
+    const step1 = confirm("Esto borrará TODA la bóveda y la contraseña maestra actual, sin ninguna forma de recuperarlo. ¿Continuar?");
+    if (!step1) return;
+
+    const typed = prompt('Para confirmar, escribe la palabra "BORRAR" en mayúsculas:');
+    if (typed !== "BORRAR") return alert("Cancelado. No se borró nada.");
+
+    const res = await fetch('/api/vault/clear', { method: 'DELETE' });
+    if (res.ok) {
+        alert("Bóveda y contraseña maestra eliminadas por completo. Ingresa una nueva contraseña maestra para empezar de nuevo.");
+        lockVaultSession();
+    } else {
+        alert("No se pudo completar el borrado. Intenta de nuevo.");
+    }
+}
+async function createVault() {
+    const pass = document.getElementById('masterCreateInput').value;
+    const confirmPass = document.getElementById('masterCreateConfirmInput').value;
+
+    if (!pass || pass.length < 6) return alert("La contraseña maestra debe tener al menos 6 caracteres.");
+    if (pass !== confirmPass) return alert("Las contraseñas no coinciden.");
+
+    const res = await fetch('/api/vault/create', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ master_password: pass })
+    });
+
+    const data = await res.json();
+    if (!res.ok) return alert(extractErrorMessage(data));
+
+    document.getElementById('masterCreateInput').value = '';
+    document.getElementById('masterCreateConfirmInput').value = '';
+
+    activeMasterPassword = pass;
+    currentVaultItems = [];
+
+    document.getElementById('vaultCreateOverlay').classList.add('hidden');
+    document.getElementById('vaultContent').classList.remove('hidden');
+    renderVault();
+    startAutoLockTimer();
+}
+
+async function changeMasterKey() {
+    const oldKey = prompt("Ingresa tu Contraseña Maestra Actual:");
+    if (!oldKey) return;
+    const newKey = prompt("Ingresa tu NUEVA Contraseña Maestra (mínimo 6 caracteres):");
+    if (!newKey || newKey.length < 6) return alert("Clave inválida.");
+
+    const res = await fetch('/api/vault/change-master', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+            old_master_password: oldKey,
+            new_master_password: newKey
+        })
+    });
+
+    const data = await res.json();
+    if (res.ok) {
+        alert("¡Contraseña Maestra cambiada con éxito! Inicia sesión con tu nueva clave.");
+        lockVaultSession();
+    } else {
+        alert(extractErrorMessage(data));
+    }
+}
+
+// Convierte cualquier forma de "detail" de FastAPI en texto legible
+function extractErrorMessage(data) {
+    if (!data || !data.detail) return "Error al actualizar la contraseña maestra.";
+    if (typeof data.detail === 'string') return data.detail;
+    if (Array.isArray(data.detail)) {
+        return data.detail.map(e => e.msg || JSON.stringify(e)).join('\n');
+    }
+    return JSON.stringify(data.detail);
+}
+
+function renderVault() {
+    const container = document.getElementById('vaultItemsContainer');
+    container.innerHTML = '';
+
+    currentVaultItems.forEach((item, index) => {
+        container.innerHTML += `
+            <div class="bg-slate-900 border border-slate-700 p-3 rounded flex justify-between items-center">
+                <div>
+                    <strong class="text-cyan-400 text-sm">${escapeHtml(item.service)}</strong>
+                    <div class="text-xs text-slate-300">${escapeHtml(item.username)}</div>
+                    <div class="text-xs text-slate-500 italic">${escapeHtml(item.description || '')}</div>
+                    <div class="text-xs text-slate-600 mt-1">Contraseña: <span class="tracking-widest">••••••••</span></div>
+                </div>
+<div class="flex gap-2 items-center">
+    <button onclick="copyToClipboard('${escapeJs(item.password)}')" class="bg-cyan-600 hover:bg-cyan-500 text-white text-xs px-2.5 py-1 rounded">Copiar</button>
+    <button id="viewBtn-${index}" onclick="revealPassword(${index})" class="bg-base-700 hover:bg-base-600 border border-base-600 text-slate-200 text-xs px-2.5 py-1 rounded">Ver</button>
+    <span id="revealed-${index}" class="hidden data-text text-brass-400 text-xs px-1"></span>
+    <button onclick="deleteSingleItem(${index})" class="bg-red-900/60 hover:bg-red-700 text-red-200 text-xs px-2 py-1 rounded border border-red-700">Borrar</button>
+</div>
+            </div>
+        `;
+    });
+}
+
+function copyToClipboard(text) {
+    navigator.clipboard.writeText(text);
+    alert("¡Contraseña copiada al portapapeles!");
+}
+
+function escapeHtml(str) {
+    return str.replace(/[&<>"']/g, (m) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#039;' }[m]));
+}
+
+function escapeJs(str) {
+    return str.replace(/'/g, "\\'");
+}
+
+let revealAttempts = { count: 0, lockedUntil: 0 };
+
+function revealPassword(index) {
+    const now = Date.now();
+    if (revealAttempts.lockedUntil > now) {
+        const remaining = Math.ceil((revealAttempts.lockedUntil - now) / 1000);
+        return alert(`Demasiados intentos. Espera ${remaining} segundos antes de volver a intentar.`);
+    }
+
+    const confirmPass = prompt("Vuelve a ingresar tu contraseña maestra para ver esta contraseña:");
+    if (confirmPass === null) return;
+
+    if (confirmPass !== activeMasterPassword) {
+        revealAttempts.count++;
+        if (revealAttempts.count % 3 === 0) {
+            const level = revealAttempts.count / 3;
+            const duration = 30 * Math.pow(2, level - 1);
+            revealAttempts.lockedUntil = Date.now() + duration * 1000;
+            alert(`Contraseña maestra incorrecta. Por seguridad, espera ${duration} segundos antes de volver a intentar.`);
+        } else {
+            alert("Contraseña maestra incorrecta.");
+        }
+        return;
+    }
+
+    revealAttempts.count = 0;
+
+    const revealEl = document.getElementById(`revealed-${index}`);
+    const viewBtn = document.getElementById(`viewBtn-${index}`);
+    if (revealTimers[index]) clearTimeout(revealTimers[index]);
+
+    revealEl.innerText = currentVaultItems[index].password;
+    revealEl.classList.remove('hidden');
+    if (viewBtn) viewBtn.classList.add('hidden');
+
+    revealTimers[index] = setTimeout(() => {
+        revealEl.classList.add('hidden');
+        revealEl.innerText = '';
+        if (viewBtn) viewBtn.classList.remove('hidden');
+    }, 10000);
+}
+</file>
+
+<file path=".gitignore">
+#Entorno virtual
+venv/
+
+#Caches de python
+
+__pycache__/
+*.py[cod]
+
+#Archivos de datos cifrados locales , Bovedas
+
+*.enc
+*.db
+vault.json
+
+#Archivos de entorno y cofiguracion local
+
+.env
+.vscode
+.idea/
+
+#Archivos de log de auditoria
+
+*.log
+audit.log
+Razon.txt
+</file>
+
+<file path="app/main.py">
+import os
+import time
+import logging
+from logging.handlers import RotatingFileHandler
+from fastapi import FastAPI, HTTPException, status, Request
+from fastapi.staticfiles import StaticFiles
+from fastapi.responses import FileResponse
+from pydantic import BaseModel, Field
+from typing import List, Optional
+from pathlib import Path
+from port_analyzer.api import register_port_routes
+
+
+
+from app.FortiHash import (
+    generate_secure_password,
+    encrypt_vault_data,
+    decrypt_vault_data,
+)
+from app.analyzer import analyze_strength, check_pwned_k_anonymity
+
+app = FastAPI(
+    title="FortiHash API",
+    description="(Backend)API local para generación, análisis y almacenamiento seguro de contraseñas.",
+    version="2.0.0"
+)
+register_port_routes(app)
+
+# Ruta del archivo de persistencia cifrada
+BASE_DIR = Path(__file__).resolve().parent
+VAULT_FILE = BASE_DIR / "vault.enc"
+
+print(f"[FortiHash] Usando vault en: {os.path.abspath(VAULT_FILE)}")
+
+# ------------------------------------------------------------------
+# Configuración del Sistema de Auditoría (Backups y Ruta Externa)
+# ------------------------------------------------------------------
+# 1. Crear directorio oculto en la carpeta del usuario del SO (Fuera del proyecto)
+
+USER_HOME = Path.home()
+LOG_DIR = USER_HOME / ".fortihash" / "logs"
+LOG_DIR.mkdir(parents=True, exist_ok=True) # Crea las carpetas si no existen
+LOG_FILE = LOG_DIR / "audit.log"
+print(f"[FortiHash] Guardando logs de auditoría en: {LOG_FILE}")
+
+# 2. Configurar el rotador de archivos (Backup automático)
+log_formatter = logging.Formatter(
+    fmt="[%(asctime)s] [%(levelname)s] %(message)s",
+    datefmt="%Y-%m-%d %H:%M:%S"
+)
+# Máximo 5 MB por archivo, guarda hasta 5 backups (audit.log.1, audit.log.2, etc.)
+file_handler = RotatingFileHandler(
+    filename=LOG_FILE,
+    maxBytes=5 * 1024 * 1024, 
+    backupCount=5,
+    encoding="utf-8"
+)
+file_handler.setFormatter(log_formatter)
+
+logger = logging.getLogger("FortiHashAudit")
+logger.setLevel(logging.INFO)
+if not logger.handlers:
+    logger.addHandler(file_handler)
+    
+# ------------------------------------------------------------------
+# Lógica de Bloqueos (FAILED_ATTEMPTS)
+# ------------------------------------------------------------------
+# Contador de intentos fallidos por tipo de acción...
+
+
+logging.basicConfig(
+    filename="audit.log",
+    level=logging.INFO,
+    format="[%(asctime)s] [%(levelname)s] %(message)s",
+    datefmt="%Y-%m-%d %H:%M:%S"
+)
+logger = logging.getLogger("FortiHashAudit")
+
+# Contador de intentos fallidos por tipo de acción
+FAILED_ATTEMPTS = {
+    "unlock": {"count": 0, "locked_until": 0.0},
+    "change_master": {"count": 0, "locked_until": 0.0},
+}
+LOCKOUT_BASE_SECONDS = 30  # 30s, luego 60s, luego 120s...
+
+def _check_lockout(key: str, ip: str = "Desconocida"):
+    state = FAILED_ATTEMPTS[key]
+    now = time.time()
+    if state["locked_until"] > now:
+        remaining = int(state["locked_until"] - now)
+        logger.warning(f"IP: {ip} - Bloqueo activo para '{key}'. Reintento denegado. Faltan {remaining}s.")
+        raise HTTPException(
+            status_code=429,
+            detail=f"Demasiados intentos fallidos. Intenta de nuevo en {remaining} segundos."
+        )
+
+def _register_failure(key: str, ip: str = "Desconocida"):
+    state = FAILED_ATTEMPTS[key]
+    state["count"] += 1
+    logger.error(f"IP: {ip} - Fallo de autenticación en '{key}' (Intento {state['count']}).")
+    if state["count"] % 3 == 0:
+        level = state["count"] // 3
+        duration = LOCKOUT_BASE_SECONDS * (2 ** (level - 1))
+        state["locked_until"] = time.time() + duration
+        logger.warning(f"IP: {ip} - 🚨 Sistema bloqueado temporalmente por {duration} segundos para la acción '{key}'.")
+
+def _register_success(key: str):
+    FAILED_ATTEMPTS[key] = {"count": 0, "locked_until": 0.0}
+
+
+# ------------------------------------------------------------------
+# Esquemas Pydantic para Validación Estricta de Entradas
+# ------------------------------------------------------------------
+
+class GenerateRequest(BaseModel):
+    length: int = Field(default=16, ge=8, le=128, description="Longitud entre 8 y 128")
+    use_digits: bool = True
+    use_symbols: bool = True
+    use_uppercase: bool = True
+
+
+class AnalyzeRequest(BaseModel):
+    password: str = Field(..., min_length=1, description="Contraseña a analizar")
+
+
+class VaultItem(BaseModel):
+    service: str = Field(..., min_length=1, description="Nombre del servicio")
+    username: str = Field(..., min_length=1, description="Correo o usuario asociado")
+    password: str = Field(..., min_length=1, description="Contraseña guardada")
+    description: Optional[str] = Field(default="", description="Notas o descripción")
+
+
+class VaultSaveRequest(BaseModel):
+    master_password: str = Field(..., min_length=6, description="Clave maestra")
+    items: List[VaultItem]
+
+
+class VaultUnlockRequest(BaseModel):
+    master_password: str = Field(..., min_length=6, description="Clave maestra")
+    
+class ChangeMasterKeyRequest(BaseModel):
+    old_master_password: str = Field(..., min_length=6, description="Clave maestra actual")
+    new_master_password: str = Field(..., min_length=6, description="Nueva clave maestra")
+    
+class VaultCreateRequest(BaseModel):
+    master_password: str = Field(..., min_length=6, description="Nueva clave maestra")
+
+
+# ------------------------------------------------------------------
+# Endpoints de la API REST
+# ------------------------------------------------------------------
+
+@app.post("/api/generate")
+def api_generate_password(payload: GenerateRequest, request: Request):
+    try:
+        pwd = generate_secure_password(
+            length=payload.length,
+            use_digits=payload.use_digits,
+            use_symbols=payload.use_symbols,
+            use_uppercase=payload.use_uppercase
+        )
+        logger.info(f"IP: {request.client.host} - Contraseña generada (Longitud: {payload.length}).")
+        return {"password": pwd}
+    except ValueError as e:
+        logger.warning(f"IP: {request.client.host} - Error en generación: {str(e)}")
+        raise HTTPException(status_code=400, detail=str(e))
+
+@app.post("/api/analyze")
+def api_analyze_password(payload: AnalyzeRequest, request: Request):
+    analysis = analyze_strength(payload.password)
+    pwned_count = check_pwned_k_anonymity(payload.password)
+    analysis["pwned_count"] = pwned_count
+    logger.info(f"IP: {request.client.host} - Análisis de contraseña (Entropía: {analysis['entropy_bits']} bits, Brechas: {pwned_count}).")
+    return analysis
+
+@app.post("/api/vault/unlock")
+def api_unlock_vault(payload: VaultUnlockRequest, request: Request):
+    _check_lockout("unlock", request.client.host)
+    if not os.path.exists(VAULT_FILE):
+        _register_success("unlock")
+        logger.info(f"IP: {request.client.host} - Intento de desbloqueo en bóveda inexistente.")
+        return {"status": "empty", "items": []}
+    try:
+        with open(VAULT_FILE, "rb") as f:
+            encrypted_bytes = f.read()
+        items = decrypt_vault_data(payload.master_password, encrypted_bytes)
+        _register_success("unlock")
+        logger.info(f"IP: {request.client.host} - Bóveda desbloqueada exitosamente.")
+        return {"status": "success", "items": items}
+    except ValueError as e:
+        _register_failure("unlock", request.client.host)
+        raise HTTPException(status_code=401, detail=str(e))
+
+@app.post("/api/vault/save")
+def api_save_vault(payload: VaultSaveRequest, request: Request):
+    data_dict = [item.dict() for item in payload.items]
+    encrypted_bytes = encrypt_vault_data(payload.master_password, data_dict)
+    try:
+        with open(VAULT_FILE, "wb") as f:
+            f.write(encrypted_bytes)
+        logger.info(f"IP: {request.client.host} - Bóveda actualizada y cifrada ({len(data_dict)} registros).")
+        return {"status": "success", "message": "Bóveda cifrada y guardada correctamente."}
+    except Exception as e:
+        logger.critical(f"IP: {request.client.host} - ERROR CRÍTICO al guardar la bóveda: {str(e)}")
+        raise HTTPException(status_code=500, detail=str(e))
+
+@app.post("/api/vault/change-master")
+def api_change_master(payload: ChangeMasterKeyRequest, request: Request):
+    _check_lockout("change_master", request.client.host)
+    if not os.path.exists(VAULT_FILE):
+        encrypted_bytes = encrypt_vault_data(payload.new_master_password, [])
+        with open(VAULT_FILE, "wb") as f:
+            f.write(encrypted_bytes)
+        _register_success("change_master")
+        logger.info(f"IP: {request.client.host} - Bóveda creada con nueva clave maestra desde cambio.")
+        return {"status": "success", "message": "Nueva contraseña maestra configurada."}
+
+    try:
+        with open(VAULT_FILE, "rb") as f:
+            encrypted_bytes = f.read()
+        items = decrypt_vault_data(payload.old_master_password, encrypted_bytes)
+
+        new_encrypted_bytes = encrypt_vault_data(payload.new_master_password, items)
+        with open(VAULT_FILE, "wb") as f:
+            f.write(new_encrypted_bytes)
+        _register_success("change_master")
+        logger.warning(f"IP: {request.client.host} - Contraseña maestra reemplazada y bóveda re-cifrada.")
+        return {"status": "success", "message": "Contraseña maestra actualizada y bóveda re-cifrada."}
+    except ValueError:
+        _register_failure("change_master", request.client.host)
+        raise HTTPException(status_code=401, detail="La contraseña maestra actual es incorrecta.")
+
+@app.delete("/api/vault/clear")
+def api_clear_vault(request: Request):
+    if os.path.exists(VAULT_FILE):
+        os.remove(VAULT_FILE)
+        logger.warning(f"IP: {request.client.host} - 🚨 Bóveda eliminada permanentemente del sistema.")
+    FAILED_ATTEMPTS["unlock"] = {"count": 0, "locked_until": 0.0}
+    FAILED_ATTEMPTS["change_master"] = {"count": 0, "locked_until": 0.0}
+    return {"status": "success", "message": "Bóveda eliminada por completo."}
+
+@app.get("/api/vault/status")
+def api_vault_status(request: Request):
+    exists = os.path.exists(VAULT_FILE)
+    return {"exists": exists}
+
+@app.post("/api/vault/create")
+def api_create_vault(payload: VaultCreateRequest, request: Request):
+    if os.path.exists(VAULT_FILE):
+        logger.warning(f"IP: {request.client.host} - Intento fallido de crear bóveda (Ya existe).")
+        raise HTTPException(status_code=400, detail="Ya existe una bóveda. Usa 'Desbloquear' en su lugar.")
+
+    encrypted_bytes = encrypt_vault_data(payload.master_password, [])
+    with open(VAULT_FILE, "wb") as f:
+        f.write(encrypted_bytes)
+    logger.info(f"IP: {request.client.host} - Nueva bóveda creada exitosamente.")
+    return {"status": "success", "message": "Bóveda creada correctamente."}
+
+if os.path.exists("app/static"):
+    app.mount("/static", StaticFiles(directory="app/static"), name="static")
+    @app.get("/")
+    def read_index():
+        return FileResponse("app/static/index.html")
+</file>
+
+</files>
