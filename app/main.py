@@ -273,8 +273,20 @@ def api_clear_vault(request: Request):
     if os.path.exists(VAULT_FILE):
         os.remove(VAULT_FILE)
         logger.warning(f"IP: {request.client.host} - 🚨 Bóveda eliminada permanentemente del sistema.")
+
+    # Limpiar también archivos de la bóveda biométrica para evitar desincronización
+    bio_files = ["biometric_vault.enc", "biometric_vault.meta", "biometric_password_verifier.json"]
+    for bio_file in bio_files:
+        if os.path.exists(bio_file):
+            try:
+                os.remove(bio_file)
+                logger.info(f"IP: {request.client.host} - Archivo biométrico '{bio_file}' eliminado.")
+            except OSError as e:
+                logger.error(f"IP: {request.client.host} - Error eliminando '{bio_file}': {e}")
+
     FAILED_ATTEMPTS["unlock"] = {"count": 0, "locked_until": 0.0}
     FAILED_ATTEMPTS["change_master"] = {"count": 0, "locked_until": 0.0}
+    FAILED_ATTEMPTS["biometric_login"] = {"count": 0, "locked_until": 0.0}
     return {"status": "success", "message": "Bóveda eliminada por completo."}
 
 
