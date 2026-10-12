@@ -2,15 +2,17 @@ import os
 import time
 import logging
 from logging.handlers import RotatingFileHandler
+from biometric_auth.sessions import init_serializer
+
 from fastapi import FastAPI, HTTPException, status, Request
 from fastapi.staticfiles import StaticFiles
 from fastapi.responses import FileResponse
 from pydantic import BaseModel, Field
 from typing import List, Optional
 from pathlib import Path
+
+from integrity_validator.api import register_integrity_routes
 from port_analyzer.api import register_port_routes
-
-
 
 from app.FortiHash import (
     generate_secure_password,
@@ -19,39 +21,35 @@ from app.FortiHash import (
 )
 from app.analyzer import analyze_strength, check_pwned_k_anonymity
 
+
+# ============================================================
+# 1) App + rutas base
+# ============================================================
 app = FastAPI(
     title="FortiHash API",
     description="(Backend)API local para generación, análisis y almacenamiento seguro de contraseñas.",
     version="2.0.0"
 )
 register_port_routes(app)
+register_integrity_routes(app)
 
-# Ruta del archivo de persistencia cifrada
-BASE_DIR = Path(__file__).resolve().parent
-VAULT_FILE = BASE_DIR / "vault.enc"
 
-print(f"[FortiHash] Usando vault en: {os.path.abspath(VAULT_FILE)}")
-
-# ------------------------------------------------------------------
-# Configuración del Sistema de Auditoría (Backups y Ruta Externa)
-# ------------------------------------------------------------------
-# 1. Crear directorio oculto en la carpeta del usuario del SO (Fuera del proyecto)
-
+# ============================================================
+# 2) Logger (se define ANTES del bloque biométrico)
+# ============================================================
 USER_HOME = Path.home()
 LOG_DIR = USER_HOME / ".fortihash" / "logs"
-LOG_DIR.mkdir(parents=True, exist_ok=True) # Crea las carpetas si no existen
+LOG_DIR.mkdir(parents=True, exist_ok=True)
 LOG_FILE = LOG_DIR / "audit.log"
 print(f"[FortiHash] Guardando logs de auditoría en: {LOG_FILE}")
 
-# 2. Configurar el rotador de archivos (Backup automático)
 log_formatter = logging.Formatter(
     fmt="[%(asctime)s] [%(levelname)s] %(message)s",
     datefmt="%Y-%m-%d %H:%M:%S"
 )
-# Máximo 5 MB por archivo, guarda hasta 5 backups (audit.log.1, audit.log.2, etc.)
 file_handler = RotatingFileHandler(
     filename=LOG_FILE,
-    maxBytes=5 * 1024 * 1024, 
+    maxBytes=5 * 1024 * 1024,
     backupCount=5,
     encoding="utf-8"
 )
@@ -61,13 +59,8 @@ logger = logging.getLogger("FortiHashAudit")
 logger.setLevel(logging.INFO)
 if not logger.handlers:
     logger.addHandler(file_handler)
-    
-# ------------------------------------------------------------------
-# Lógica de Bloqueos (FAILED_ATTEMPTS)
-# ------------------------------------------------------------------
-# Contador de intentos fallidos por tipo de acción...
 
-
+# También configurar logging básico (tu línea original)
 logging.basicConfig(
     filename="audit.log",
     level=logging.INFO,
@@ -76,12 +69,50 @@ logging.basicConfig(
 )
 logger = logging.getLogger("FortiHashAudit")
 
-# Contador de intentos fallidos por tipo de acción
+
+# ============================================================
+# 3) Biometric Auth (FortiHash patch — biometric_auth/)
+#    AHORA VA DESPUÉS DEL LOGGER, no antes
+# ============================================================
+from biometric_auth.middleware import (
+    SecurityHeadersMiddleware as _SHM,
+    CSRFMiddleware as _CSRF,
+    LocalhostOnlyMiddleware as _LHM,
+    BiometricSessionMiddleware as _BSM,
+)
+from biometric_auth.router import register_biometric_routes as _reg_bio
+
+app.add_middleware(_SHM)
+app.add_middleware(_CSRF)
+app.add_middleware(_LHM)
+app.add_middleware(_BSM)
+_reg_bio(app)
+logger.info("[FortiHash] Módulo biométrico activo en /api/biometric/*")
+
+
+# ============================================================
+# 4) Vault path
+# ============================================================
+BASE_DIR = Path(__file__).resolve().parent
+VAULT_FILE = BASE_DIR / "vault.enc"
+print(f"[FortiHash] Usando vault en: {os.path.abspath(VAULT_FILE)}")
+
+
+# ============================================================
+# 5) Inicialización de inicio (Startup) y Lógica de Bloqueos
+# ============================================================
+@app.on_event("startup")
+async def startup_event():
+    # Inicializa el generador de sesiones seguras biométricas
+    init_serializer(b"fortihash_llave_secreta_super_segura_2026")
+
 FAILED_ATTEMPTS = {
     "unlock": {"count": 0, "locked_until": 0.0},
     "change_master": {"count": 0, "locked_until": 0.0},
+    "biometric_login": {"count": 0, "locked_until": 0.0},  # NUEVO para biometría
 }
-LOCKOUT_BASE_SECONDS = 30  # 30s, luego 60s, luego 120s...
+LOCKOUT_BASE_SECONDS = 30
+
 
 def _check_lockout(key: str, ip: str = "Desconocida"):
     state = FAILED_ATTEMPTS[key]
@@ -94,6 +125,7 @@ def _check_lockout(key: str, ip: str = "Desconocida"):
             detail=f"Demasiados intentos fallidos. Intenta de nuevo en {remaining} segundos."
         )
 
+
 def _register_failure(key: str, ip: str = "Desconocida"):
     state = FAILED_ATTEMPTS[key]
     state["count"] += 1
@@ -104,14 +136,14 @@ def _register_failure(key: str, ip: str = "Desconocida"):
         state["locked_until"] = time.time() + duration
         logger.warning(f"IP: {ip} - 🚨 Sistema bloqueado temporalmente por {duration} segundos para la acción '{key}'.")
 
+
 def _register_success(key: str):
     FAILED_ATTEMPTS[key] = {"count": 0, "locked_until": 0.0}
 
 
-# ------------------------------------------------------------------
-# Esquemas Pydantic para Validación Estricta de Entradas
-# ------------------------------------------------------------------
-
+# ============================================================
+# 6) Esquemas Pydantic
+# ============================================================
 class GenerateRequest(BaseModel):
     length: int = Field(default=16, ge=8, le=128, description="Longitud entre 8 y 128")
     use_digits: bool = True
@@ -137,19 +169,20 @@ class VaultSaveRequest(BaseModel):
 
 class VaultUnlockRequest(BaseModel):
     master_password: str = Field(..., min_length=6, description="Clave maestra")
-    
+
+
 class ChangeMasterKeyRequest(BaseModel):
     old_master_password: str = Field(..., min_length=6, description="Clave maestra actual")
     new_master_password: str = Field(..., min_length=6, description="Nueva clave maestra")
-    
+
+
 class VaultCreateRequest(BaseModel):
     master_password: str = Field(..., min_length=6, description="Nueva clave maestra")
 
 
-# ------------------------------------------------------------------
-# Endpoints de la API REST
-# ------------------------------------------------------------------
-
+# ============================================================
+# 7) Endpoints de la Bóveda Clásica
+# ============================================================
 @app.post("/api/generate")
 def api_generate_password(payload: GenerateRequest, request: Request):
     try:
@@ -165,6 +198,7 @@ def api_generate_password(payload: GenerateRequest, request: Request):
         logger.warning(f"IP: {request.client.host} - Error en generación: {str(e)}")
         raise HTTPException(status_code=400, detail=str(e))
 
+
 @app.post("/api/analyze")
 def api_analyze_password(payload: AnalyzeRequest, request: Request):
     analysis = analyze_strength(payload.password)
@@ -172,6 +206,7 @@ def api_analyze_password(payload: AnalyzeRequest, request: Request):
     analysis["pwned_count"] = pwned_count
     logger.info(f"IP: {request.client.host} - Análisis de contraseña (Entropía: {analysis['entropy_bits']} bits, Brechas: {pwned_count}).")
     return analysis
+
 
 @app.post("/api/vault/unlock")
 def api_unlock_vault(payload: VaultUnlockRequest, request: Request):
@@ -191,6 +226,7 @@ def api_unlock_vault(payload: VaultUnlockRequest, request: Request):
         _register_failure("unlock", request.client.host)
         raise HTTPException(status_code=401, detail=str(e))
 
+
 @app.post("/api/vault/save")
 def api_save_vault(payload: VaultSaveRequest, request: Request):
     data_dict = [item.dict() for item in payload.items]
@@ -203,6 +239,7 @@ def api_save_vault(payload: VaultSaveRequest, request: Request):
     except Exception as e:
         logger.critical(f"IP: {request.client.host} - ERROR CRÍTICO al guardar la bóveda: {str(e)}")
         raise HTTPException(status_code=500, detail=str(e))
+
 
 @app.post("/api/vault/change-master")
 def api_change_master(payload: ChangeMasterKeyRequest, request: Request):
@@ -230,6 +267,7 @@ def api_change_master(payload: ChangeMasterKeyRequest, request: Request):
         _register_failure("change_master", request.client.host)
         raise HTTPException(status_code=401, detail="La contraseña maestra actual es incorrecta.")
 
+
 @app.delete("/api/vault/clear")
 def api_clear_vault(request: Request):
     if os.path.exists(VAULT_FILE):
@@ -239,10 +277,12 @@ def api_clear_vault(request: Request):
     FAILED_ATTEMPTS["change_master"] = {"count": 0, "locked_until": 0.0}
     return {"status": "success", "message": "Bóveda eliminada por completo."}
 
+
 @app.get("/api/vault/status")
 def api_vault_status(request: Request):
     exists = os.path.exists(VAULT_FILE)
     return {"exists": exists}
+
 
 @app.post("/api/vault/create")
 def api_create_vault(payload: VaultCreateRequest, request: Request):
@@ -256,8 +296,13 @@ def api_create_vault(payload: VaultCreateRequest, request: Request):
     logger.info(f"IP: {request.client.host} - Nueva bóveda creada exitosamente.")
     return {"status": "success", "message": "Bóveda creada correctamente."}
 
+
+# ============================================================
+# 8) Static files
+# ============================================================
 if os.path.exists("app/static"):
     app.mount("/static", StaticFiles(directory="app/static"), name="static")
+
     @app.get("/")
     def read_index():
         return FileResponse("app/static/index.html")

@@ -6,6 +6,7 @@
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
     <title>FortiHash — Gestor de Contraseñas Local</title>
     <script src="https://cdn.tailwindcss.com"></script>
+    <script src="https://cdnjs.cloudflare.com/ajax/libs/spark-md5/3.0.2/spark-md5.min.js"></script>
     <link rel="preconnect" href="https://fonts.googleapis.com">
     <link
         href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=JetBrains+Mono:wght@400;500;600&display=swap"
@@ -62,41 +63,111 @@
             background: #2A3441;
             border-radius: 4px;
         }
+
         @keyframes modalIn {
-    from { opacity: 0; transform: translateY(16px) scale(0.96); }
-    to { opacity: 1; transform: none; }
-}
-.modal-animate { animation: modalIn 0.25s ease-out; }
+            from {
+                opacity: 0;
+                transform: translateY(16px) scale(0.96);
+            }
 
-@keyframes alertSlideIn {
-    from { opacity: 0; transform: translateX(-8px); }
-    to { opacity: 1; transform: none; }
-}
-.alert-item { animation: alertSlideIn 0.3s ease-out both; }
+            to {
+                opacity: 1;
+                transform: none;
+            }
+        }
 
-@keyframes pulseDot {
-    0% { box-shadow: 0 0 0 0 rgba(224, 96, 90, 0.5); }
-    70% { box-shadow: 0 0 0 8px rgba(224, 96, 90, 0); }
-    100% { box-shadow: 0 0 0 0 rgba(224, 96, 90, 0); }
-}
+        .modal-animate {
+            animation: modalIn 0.25s ease-out;
+        }
 
-.pulse-dot { animation: pulseDot 1.6s infinite; display: inline-block; }
+        @keyframes alertSlideIn {
+            from {
+                opacity: 0;
+                transform: translateX(-8px);
+            }
 
-@keyframes toastIn {
-    from { opacity: 0; transform: translateX(24px); }
-    to { opacity: 1; transform: none; }
-}
-@keyframes toastOut {
-    from { opacity: 1; transform: none; }
-    to { opacity: 0; transform: translateX(24px); }
-}
-.toast-in { animation: toastIn 0.25s ease-out; }
-.toast-out { animation: toastOut 0.2s ease-in forwards; }
+            to {
+                opacity: 1;
+                transform: none;
+            }
+        }
+
+        .alert-item {
+            animation: alertSlideIn 0.3s ease-out both;
+        }
+
+        @keyframes pulseDot {
+            0% {
+                box-shadow: 0 0 0 0 rgba(224, 96, 90, 0.5);
+            }
+
+            70% {
+                box-shadow: 0 0 0 8px rgba(224, 96, 90, 0);
+            }
+
+            100% {
+                box-shadow: 0 0 0 0 rgba(224, 96, 90, 0);
+            }
+        }
+
+        .pulse-dot {
+            animation: pulseDot 1.6s infinite;
+            display: inline-block;
+        }
+
+        @keyframes toastIn {
+            from {
+                opacity: 0;
+                transform: translateX(24px);
+            }
+
+            to {
+                opacity: 1;
+                transform: none;
+            }
+        }
+
+        @keyframes toastOut {
+            from {
+                opacity: 1;
+                transform: none;
+            }
+
+            to {
+                opacity: 0;
+                transform: translateX(24px);
+            }
+        }
+
+        .toast-in {
+            animation: toastIn 0.25s ease-out;
+        }
+
+        .toast-out {
+            animation: toastOut 0.2s ease-in forwards;
+        }
+
+        @keyframes resultIn {
+            from {
+                opacity: 0;
+                transform: scale(0.96);
+            }
+
+            to {
+                opacity: 1;
+                transform: none;
+            }
+        }
+
+        .result-animate {
+            animation: resultIn 0.3s ease-out;
+        }
     </style>
 </head>
 
 <body class="bg-base-900 text-slate-200 min-h-screen font-sans antialiased">
-<div id="toastContainer" class="fixed top-4 right-4 z-[70] flex flex-col gap-2 w-[calc(100%-2rem)] max-w-sm"></div>
+    <div id="toastContainer" class="fixed top-4 right-4 z-[70] flex flex-col gap-2 w-[calc(100%-2rem)] max-w-sm"></div>
+
     <!-- Franja de estado: fase de prueba -->
     <div
         class="bg-warn-500/10 border-b border-warn-500/30 text-warn-500 text-xs md:text-sm py-2 px-4 md:px-8 flex items-center justify-center gap-2 text-center">
@@ -126,95 +197,17 @@
         </header>
 
         <!-- Tabs -->
-        <nav class="flex gap-6 border-b border-base-600 text-sm">
+        <nav class="flex gap-6 border-b border-base-600 text-sm overflow-x-auto">
             <button onclick="switchTab('generator')" id="tabBtn-generator"
-                class="tab-btn active pb-2 font-medium text-slate-200">Crear y revisar una contraseña</button>
+                class="tab-btn active pb-2 font-medium text-slate-200 whitespace-nowrap">Crear y revisar una
+                contraseña</button>
             <button onclick="switchTab('vault')" id="tabBtn-vault"
-                class="tab-btn pb-2 font-medium text-slate-400">Bóveda cifrada</button>
+                class="tab-btn pb-2 font-medium text-slate-400 whitespace-nowrap">Bóveda cifrada</button>
             <button onclick="switchTab('ports')" id="tabBtn-ports"
-                class="tab-btn pb-2 font-medium text-slate-400">Auditoría de puertos</button>
-
+                class="tab-btn pb-2 font-medium text-slate-400 whitespace-nowrap">Auditoría de puertos</button>
+            <button onclick="switchTab('integrity')" id="tabBtn-integrity"
+                class="tab-btn pb-2 font-medium text-slate-400 whitespace-nowrap">Validador de Integridad</button>
         </nav>
-        <!-- ============ TAB: AUDITORÍA DE PUERTOS ============ -->
-<section id="tab-ports" class="hidden space-y-5">
-
-    <div class="bg-base-800 border border-base-600 rounded p-5 space-y-4">
-        <div class="flex items-center justify-between flex-wrap gap-3">
-            <div>
-                <h2 class="text-base font-semibold text-slate-100">Auditoría de puertos y procesos</h2>
-                <p class="text-xs text-slate-400 mt-0.5">Revisa qué servicios están escuchando en tu equipo y detecta procesos sospechosos.</p>
-            </div>
-            <button id="scanPortsBtn" onclick="scanPorts()" class="bg-brass-500 hover:bg-brass-400 text-base-900 font-semibold px-4 py-2 rounded text-xs shrink-0">Escanear ahora</button>
-        </div>
-
-        <div id="portsStatsGrid" class="hidden grid grid-cols-2 sm:grid-cols-4 gap-3 text-center"></div>
-
-        <div id="portsEmptyState" class="text-xs text-slate-500 text-center py-8 border-t border-base-600">
-            Aún no has escaneado. Dale clic en "Escanear ahora" para ver qué puertos están abiertos.
-        </div>
-
-        <div id="portsTableWrap" class="hidden overflow-x-auto border-t border-base-600 pt-3">
-            <table class="w-full text-xs">
-                <thead>
-                    <tr class="text-slate-500 text-left border-b border-base-600">
-                        <th class="py-1.5 pr-2">Puerto</th>
-                        <th class="py-1.5 pr-2">Proto</th>
-                        <th class="py-1.5 pr-2">Proceso</th>
-                        <th class="py-1.5 pr-2">Descripción</th>
-                        <th class="py-1.5 pr-2 text-right">Estado</th>
-                    </tr>
-                </thead>
-                <tbody id="portsTableBody"></tbody>
-            </table>
-        </div>
-    </div>
-
-    <div class="bg-base-800 border border-base-600 rounded p-5 space-y-3">
-        <div class="flex items-center justify-between flex-wrap gap-3">
-            <div>
-                <h2 class="text-base font-semibold text-slate-100">Archivos sospechosos recientes</h2>
-                <p class="text-xs text-slate-400 mt-0.5">Busca ejecutables con nombres aleatorios en Descargas, Escritorio y carpetas temporales.</p>
-            </div>
-            <button onclick="scanSuspiciousFiles()" class="bg-base-700 hover:bg-base-600 border border-base-600 text-slate-200 px-4 py-2 rounded text-xs shrink-0">Buscar archivos</button>
-        </div>
-        <div id="filesEmptyState" class="text-xs text-slate-500 text-center py-4 border-t border-base-600">Aún no has buscado archivos sospechosos.</div>
-        <div id="filesList" class="hidden space-y-2 border-t border-base-600 pt-3"></div>
-    </div>
-</section>
-
-<!-- ============ MODAL: ALERTAS ANIMADAS ============ -->
-<div id="alertModalOverlay" onclick="closeAlertModalOnBackdrop(event)" class="hidden fixed inset-0 bg-black/70 backdrop-blur-sm flex items-center justify-center z-50 p-4">
-    <div class="bg-base-800 border border-bad-500/40 rounded-lg max-w-lg w-full p-5 space-y-4 modal-animate">
-        <div class="flex items-center gap-2">
-            <span class="text-2xl pulse-dot rounded-full">🚨</span>
-            <div>
-                <h2 class="text-sm font-semibold text-bad-500">Se detectaron alertas en el escaneo</h2>
-                <p class="text-[11px] text-slate-400">Revisa estos puertos o procesos antes de ignorarlos.</p>
-            </div>
-        </div>
-        <div id="alertModalList" class="space-y-2 max-h-80 overflow-y-auto"></div>
-        <button onclick="closeAlertModal()" class="w-full bg-base-700 hover:bg-base-600 border border-base-600 text-slate-200 font-medium py-2 rounded text-xs">Cerrar</button>
-    </div>
-</div>
-
-<!-- ============ MODAL: CONFIRMAR / PEDIR TEXTO (reemplaza confirm/prompt) ============ -->
-<div id="actionModalOverlay" onclick="closeActionModalOnBackdrop(event)" class="hidden fixed inset-0 bg-black/70 backdrop-blur-sm flex items-center justify-center z-[60] p-4">
-    <div class="bg-base-800 border border-base-600 rounded-lg max-w-sm w-full p-5 space-y-4 modal-animate">
-        <div>
-            <h2 id="actionModalTitle" class="text-sm font-semibold text-slate-100">Confirmar acción</h2>
-            <p id="actionModalMessage" class="text-xs text-slate-400 mt-1 whitespace-pre-line"></p>
-        </div>
-
-        <div id="actionModalInputWrap" class="hidden">
-            <input id="actionModalInput" type="text" class="w-full bg-base-900 border border-base-600 rounded px-3 py-2 text-sm text-white focus:outline-none focus:border-brass-500" placeholder="">
-        </div>
-
-        <div class="flex gap-2">
-            <button onclick="cancelActionModal()" class="flex-1 bg-base-700 hover:bg-base-600 border border-base-600 text-slate-300 font-medium py-2 rounded text-xs">Cancelar</button>
-            <button id="actionModalAccept" onclick="acceptActionModal()" class="flex-1 bg-brass-500 hover:bg-brass-400 text-base-900 font-semibold py-2 rounded text-xs">Aceptar</button>
-        </div>
-    </div>
-</div>
 
         <!-- ============ TAB: GENERADOR / ANALIZADOR ============ -->
         <section id="tab-generator" class="bg-base-800 border border-base-600 rounded p-5 space-y-4">
@@ -274,7 +267,6 @@
         <!-- ============ TAB: BÓVEDA ============ -->
         <section id="tab-vault" class="hidden">
 
-            <!-- Overlay de bloqueo: pide la contraseña maestra -->
             <!-- Overlay: no existe bóveda todavía -->
             <div id="vaultCreateOverlay"
                 class="hidden bg-base-800 border border-base-600 rounded p-6 space-y-4 text-center">
@@ -318,6 +310,27 @@
                     <button onclick="unlockVault()"
                         class="w-full bg-brass-500 hover:bg-brass-400 text-base-900 font-semibold py-2 rounded text-sm">Desbloquear
                         bóveda</button>
+                    <!-- NUEVO: Separador y botón de Face ID -->
+                    <div class="flex items-center justify-between my-4">
+                        <hr class="w-full border-gray-700">
+                        <span class="px-3 text-gray-400 text-sm">O</span>
+                        <hr class="w-full border-gray-700">
+                    </div>
+
+                    <button id="btnFaceIdUnlock" onclick="unlockWithFaceId()"
+                        class="w-full bg-slate-800 hover:bg-slate-700 border border-slate-600 text-white font-semibold py-2 px-4 rounded transition-colors flex items-center justify-center gap-2">
+                        <svg xmlns="http://www.w3.org/2000/svg" width="20" height="20" viewBox="0 0 24 24" fill="none"
+                            stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+                            <path d="M3 7V5a2 2 0 0 1 2-2h2"></path>
+                            <path d="M17 3h2a2 2 0 0 1 2 2v2"></path>
+                            <path d="M21 17v2a2 2 0 0 1-2 2h-2"></path>
+                            <path d="M7 21H5a2 2 0 0 1-2-2v-2"></path>
+                            <path d="M8 14s1.5 2 4 2 4-2 4-2"></path>
+                            <path d="M9 9h.01"></path>
+                            <path d="M15 9h.01"></path>
+                        </svg>
+                        Usar Face ID
+                    </button>
                     <button onclick="wipeVaultForgotPassword()" class="text-[11px] text-bad-500 hover:underline mt-2">
                         ¿Olvidaste tu contraseña maestra? Borrar todo y empezar de nuevo
                     </button>
@@ -400,11 +413,184 @@
             </div>
         </section>
 
+        <!-- ============ TAB: AUDITORÍA DE PUERTOS ============ -->
+        <section id="tab-ports" class="hidden space-y-5">
+
+            <div class="bg-base-800 border border-base-600 rounded p-5 space-y-4">
+                <div class="flex items-center justify-between flex-wrap gap-3">
+                    <div>
+                        <h2 class="text-base font-semibold text-slate-100">Auditoría de puertos y procesos</h2>
+                        <p class="text-xs text-slate-400 mt-0.5">Revisa qué servicios están escuchando en tu equipo y
+                            detecta procesos sospechosos.</p>
+                    </div>
+                    <button id="scanPortsBtn" onclick="scanPorts()"
+                        class="bg-brass-500 hover:bg-brass-400 text-base-900 font-semibold px-4 py-2 rounded text-xs shrink-0">Escanear
+                        ahora</button>
+                </div>
+
+                <div id="portsStatsGrid" class="hidden grid grid-cols-2 sm:grid-cols-4 gap-3 text-center"></div>
+
+                <div id="portsEmptyState" class="text-xs text-slate-500 text-center py-8 border-t border-base-600">
+                    Aún no has escaneado. Dale clic en "Escanear ahora" para ver qué puertos están abiertos.
+                </div>
+
+                <div id="portsTableWrap" class="hidden overflow-x-auto border-t border-base-600 pt-3">
+                    <table class="w-full text-xs">
+                        <thead>
+                            <tr class="text-slate-500 text-left border-b border-base-600">
+                                <th class="py-1.5 pr-2">Puerto</th>
+                                <th class="py-1.5 pr-2">Proto</th>
+                                <th class="py-1.5 pr-2">Proceso</th>
+                                <th class="py-1.5 pr-2">Descripción</th>
+                                <th class="py-1.5 pr-2 text-right">Estado</th>
+                            </tr>
+                        </thead>
+                        <tbody id="portsTableBody"></tbody>
+                    </table>
+                </div>
+            </div>
+
+            <div class="bg-base-800 border border-base-600 rounded p-5 space-y-3">
+                <div class="flex items-center justify-between flex-wrap gap-3">
+                    <div>
+                        <h2 class="text-base font-semibold text-slate-100">Archivos sospechosos recientes</h2>
+                        <p class="text-xs text-slate-400 mt-0.5">Busca ejecutables con nombres aleatorios en Descargas,
+                            Escritorio y carpetas temporales.</p>
+                    </div>
+                    <button onclick="scanSuspiciousFiles()"
+                        class="bg-base-700 hover:bg-base-600 border border-base-600 text-slate-200 px-4 py-2 rounded text-xs shrink-0">Buscar
+                        archivos</button>
+                </div>
+                <div id="filesEmptyState" class="text-xs text-slate-500 text-center py-4 border-t border-base-600">Aún
+                    no has buscado archivos sospechosos.</div>
+                <div id="filesList" class="hidden space-y-2 border-t border-base-600 pt-3"></div>
+            </div>
+        </section>
+
+        <!-- ============ TAB: VALIDADOR DE INTEGRIDAD ============ -->
+        <section id="tab-integrity" class="hidden space-y-5">
+
+            <div class="bg-base-800 border border-base-600 rounded p-5 space-y-4">
+                <div>
+                    <h2 class="text-base font-semibold text-slate-100">Validador de integridad de archivos</h2>
+                    <p class="text-xs text-slate-400 mt-0.5">Verifica que un archivo no haya sido alterado comparando
+                        su hash contra el que te dieron. El archivo nunca sale de tu navegador — el hash se calcula
+                        localmente.</p>
+                </div>
+
+                <div>
+                    <label class="block text-xs mb-1 text-slate-400">Archivo a verificar</label>
+                    <label id="fileDropZone" for="integrityFileInput"
+                        class="flex flex-col items-center justify-center gap-1 border border-dashed border-base-600 rounded p-6 text-center cursor-pointer hover:border-brass-500/60 transition">
+                        <span class="text-2xl">📄</span>
+                        <span id="fileDropLabel" class="text-xs text-slate-400">Haz clic o arrastra un archivo
+                            aquí</span>
+                        <input type="file" id="integrityFileInput" class="hidden"
+                            onchange="onIntegrityFileSelected(event)">
+                    </label>
+                </div>
+
+                <div>
+                    <label for="expectedHashInput" class="block text-xs mb-1 text-slate-400">Hash esperado</label>
+                    <input type="text" id="expectedHashInput" oninput="onExpectedHashInput()"
+                        class="w-full bg-base-900 border border-base-600 rounded px-3 py-2 text-xs text-white data-text focus:outline-none focus:border-brass-500"
+                        placeholder="Pega aquí el hash MD5, SHA-1, SHA-256, SHA-384 o SHA-512">
+                    <p id="detectedAlgoHint" class="text-[11px] text-slate-500 mt-1">El algoritmo se detecta
+                        automáticamente según la longitud del hash.</p>
+                </div>
+
+                <button id="verifyIntegrityBtn" onclick="verifyIntegrity()"
+                    class="w-full bg-brass-500 hover:bg-brass-400 text-base-900 font-semibold py-2 rounded text-xs">Verificar
+                    integridad</button>
+
+                <div id="integrityResult" class="hidden result-animate border rounded p-4 space-y-2"></div>
+            </div>
+
+            <div class="bg-base-800 border border-base-600 rounded p-5 space-y-4">
+                <div>
+                    <h2 class="text-base font-semibold text-slate-100">Tipos de hash que reconoce el sistema</h2>
+                    <p class="text-xs text-slate-400 mt-0.5">Para qué se usa cada uno y qué tan confiable es hoy en
+                        día.</p>
+                </div>
+                <div id="algoCloudsGrid" class="grid grid-cols-1 sm:grid-cols-2 gap-3 text-xs">
+                    <div class="text-slate-500 text-center py-6 col-span-2">Cargando información de algoritmos...</div>
+                </div>
+            </div>
+        </section>
+
         <footer class="text-center text-[11px] text-slate-600 pt-2 pb-4">
             FortiHash — herramienta local de código abierto en desarrollo. Todo el cifrado ocurre en tu equipo.
         </footer>
     </div>
 
+    <!-- ============ MODAL: ALERTAS ANIMADAS ============ -->
+    <div id="alertModalOverlay" onclick="closeAlertModalOnBackdrop(event)"
+        class="hidden fixed inset-0 bg-black/70 backdrop-blur-sm flex items-center justify-center z-50 p-4">
+        <div class="bg-base-800 border border-bad-500/40 rounded-lg max-w-lg w-full p-5 space-y-4 modal-animate">
+            <div class="flex items-center gap-2">
+                <span class="text-2xl pulse-dot rounded-full">🚨</span>
+                <div>
+                    <h2 class="text-sm font-semibold text-bad-500">Se detectaron alertas en el escaneo</h2>
+                    <p class="text-[11px] text-slate-400">Revisa estos puertos o procesos antes de ignorarlos.</p>
+                </div>
+            </div>
+            <div id="alertModalList" class="space-y-2 max-h-80 overflow-y-auto"></div>
+            <button onclick="closeAlertModal()"
+                class="w-full bg-base-700 hover:bg-base-600 border border-base-600 text-slate-200 font-medium py-2 rounded text-xs">Cerrar</button>
+        </div>
+    </div>
+
+    <!-- ============ MODAL: CONFIRMAR / PEDIR TEXTO (reemplaza confirm/prompt) ============ -->
+    <div id="actionModalOverlay" onclick="closeActionModalOnBackdrop(event)"
+        class="hidden fixed inset-0 bg-black/70 backdrop-blur-sm flex items-center justify-center z-[60] p-4">
+        <div class="bg-base-800 border border-base-600 rounded-lg max-w-sm w-full p-5 space-y-4 modal-animate">
+            <div>
+                <h2 id="actionModalTitle" class="text-sm font-semibold text-slate-100">Confirmar acción</h2>
+                <p id="actionModalMessage" class="text-xs text-slate-400 mt-1 whitespace-pre-line"></p>
+            </div>
+
+            <div id="actionModalInputWrap" class="hidden">
+                <input id="actionModalInput" type="text"
+                    class="w-full bg-base-900 border border-base-600 rounded px-3 py-2 text-sm text-white focus:outline-none focus:border-brass-500"
+                    placeholder="">
+            </div>
+
+            <div class="flex gap-2">
+                <button onclick="cancelActionModal()"
+                    class="flex-1 bg-base-700 hover:bg-base-600 border border-base-600 text-slate-300 font-medium py-2 rounded text-xs">Cancelar</button>
+                <button id="actionModalAccept" onclick="acceptActionModal()"
+                    class="flex-1 bg-brass-500 hover:bg-brass-400 text-base-900 font-semibold py-2 rounded text-xs">Aceptar</button>
+            </div>
+        </div>
+    </div>
+    <!-- ============ MODAL: FACE ID ESTILO iOS ============ -->
+    <div id="faceIdModalOverlay"
+        class="hidden fixed inset-0 bg-base-900/90 backdrop-blur-md flex items-center justify-center z-[80] p-4">
+        <div
+            class="bg-base-800 border border-base-600 rounded-2xl max-w-sm w-full p-6 text-center space-y-6 shadow-2xl modal-animate">
+
+            <!-- Icono grande o Video -->
+            <div
+                class="relative w-40 h-40 mx-auto rounded-full overflow-hidden border-4 border-brass-500 bg-base-900 flex items-center justify-center shadow-[0_0_30px_rgba(200,155,74,0.3)]">
+                <span id="faceIdIcon" class="text-6xl animate-pulse">📷</span>
+                <video id="faceIdVideo" class="hidden absolute inset-0 w-full h-full object-cover" autoplay
+                    playsinline></video>
+            </div>
+
+            <div>
+                <h2 id="faceIdTitle" class="text-xl font-bold text-slate-100">Face ID</h2>
+                <p id="faceIdStatus" class="text-xs text-slate-400 mt-2">Iniciando cámara...</p>
+            </div>
+
+            <div class="w-full bg-base-600 h-1.5 rounded-full overflow-hidden">
+                <div id="faceIdProgress" class="h-full bg-brass-500 w-0 transition-all duration-300"></div>
+            </div>
+
+            <button onclick="cancelFaceId()" class="text-xs text-slate-500 hover:text-slate-300">Cancelar</button>
+        </div>
+    </div>
+    <!-- Canvas oculto para capturar frames -->
+    <canvas id="faceIdCanvas" class="hidden" width="640" height="480"></canvas>
     <script src="/static/app.js"></script>
 </body>
 

@@ -19,3 +19,11 @@ typing_extensions==4.16.0
 urllib3==2.7.0
 uvicorn==0.52.4
 psutil==7.2.2
+insightface==0.7.3
+onnxruntime==1.24.2
+opencv-python-headless==4.10.0.84
+numpy==1.26.4
+itsdangerous==2.2.0
+loguru==0.7.2
+ml_dtypes==0.3.2
+onnx==1.16.1

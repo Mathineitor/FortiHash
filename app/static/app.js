@@ -12,18 +12,20 @@ document.addEventListener('DOMContentLoaded', () => {
 });
 
 // Switch Tabs
-function switchTab(tabName) {
-    document.getElementById('tab-generator').classList.add('hidden');
-    document.getElementById('tab-vault').classList.add('hidden');
-    document.getElementById('tab-ports').classList.add('hidden');
-    document.getElementById(`tab-${tabName}`).classList.remove('hidden');
+let algoCloudsLoaded = false;
 
-    document.getElementById('tabBtn-generator').classList.toggle('active', tabName === 'generator');
-    document.getElementById('tabBtn-vault').classList.toggle('active', tabName === 'vault');
-    document.getElementById('tabBtn-ports').classList.toggle('active', tabName === 'ports');
+function switchTab(tabName) {
+    ['generator', 'vault', 'ports', 'integrity'].forEach(t => {
+        document.getElementById(`tab-${t}`).classList.add('hidden');
+        document.getElementById(`tabBtn-${t}`).classList.toggle('active', t === tabName);
+    });
+    document.getElementById(`tab-${tabName}`).classList.remove('hidden');
 
     if (tabName === 'vault' && !activeMasterPassword) {
         showLockOverlay(true);
+    }
+    if (tabName === 'integrity' && !algoCloudsLoaded) {
+        loadAlgorithmClouds();
     }
 }
 
@@ -80,25 +82,29 @@ async function unlockVault() {
     const master = document.getElementById('masterAuthInput').value;
     if (!master) return showToast("Ingresa tu contraseña maestra.", 'warning');
 
-    const res = await fetch('/api/vault/unlock', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ master_password: master })
-    });
+    try {
+        // 1. Enviar SOLO la contraseña maestra al backend (sin cámara)
+        let res = await fetch('/api/vault/unlock', {
+            method: 'POST', 
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ master_password: master })
+        });
+        let vaultData = await res.json();
+        
+        if (!res.ok) throw new Error(vaultData.detail || "Contraseña incorrecta");
 
-    if (!res.ok) {
-        const data = await res.json();
-        return showToast(extractErrorMessage(data), 'error');
+        // 2. Si es correcta, guardar sesión en RAM y mostrar bóveda
+        activeMasterPassword = master;
+        currentVaultItems = vaultData.items || [];
+        document.getElementById('masterAuthInput').value = '';
+        
+        showLockOverlay(false);
+        renderVault();
+        startAutoLockTimer();
+        showToast("Bóveda desbloqueada con contraseña", "success");
+    } catch (e) {
+        showToast(e.message, "error");
     }
-
-    const data = await res.json();
-    activeMasterPassword = master;
-    currentVaultItems = data.items || [];
-    document.getElementById('masterAuthInput').value = '';
-
-    showLockOverlay(false);
-    renderVault();
-    startAutoLockTimer();
 }
 
 function startAutoLockTimer() {
@@ -217,13 +223,35 @@ async function deleteSingleItem(index) {
 }
 
 async function clearEntireVault() {
-    const confirmed = await showConfirmModal("Esto eliminará PERMANENTEMENTE toda la bóveda.", { title: '¿Estás seguro?', danger: true });
+    const confirmed = await showConfirmModal("Esto eliminará PERMANENTEMENTE toda la bóveda. Requiere Face ID.", { title: '¿Estás seguro?', danger: true });
     if (!confirmed) return;
 
-    const res = await fetch('/api/vault/clear', { method: 'DELETE' });
-    if (res.ok) {
-        showToast("Bóveda eliminada por completo.", 'success');
-        lockVaultSession();
+    try {
+        await startFaceIdModal("Autorizando Borrado");
+        
+        let res = await fetch('/api/biometric/login/start', { method: 'POST' });
+        let data = await res.json();
+        
+        const frames = await captureFaceFrames(3);
+        document.getElementById('faceIdStatus').innerText = "Validando identidad...";
+        
+        res = await fetch('/api/biometric/login/face', {
+            method: 'POST', headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ challenge_id: data.challenge_id, username: BIOMETRIC_USER, frames_b64: frames, actions_performed: [] })
+        });
+        
+        if (!res.ok) throw new Error("El rostro no coincide. Operación cancelada.");
+
+        // Si pasó el FaceID, autorizamos borrar la bóveda normal
+        const resClear = await fetch('/api/vault/clear', { method: 'DELETE' });
+        if (resClear.ok) {
+            showToast("Bóveda eliminada por completo.", 'success');
+            lockVaultSession();
+        }
+    } catch (e) {
+        showToast(e.message, 'error');
+    } finally {
+        cancelFaceId();
     }
 }
 async function wipeVaultForgotPassword() {
@@ -246,29 +274,56 @@ async function wipeVaultForgotPassword() {
 async function createVault() {
     const pass = document.getElementById('masterCreateInput').value;
     const confirmPass = document.getElementById('masterCreateConfirmInput').value;
-
-    if (!pass || pass.length < 6) return showToast("La contraseña maestra debe tener al menos 6 caracteres.", 'warning');
+    if (!pass || pass.length < 12) return showToast("La clave requiere 12 caracteres (mayúscula, minúscula, número).", 'warning');
     if (pass !== confirmPass) return showToast("Las contraseñas no coinciden.", 'warning');
 
-    const res = await fetch('/api/vault/create', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ master_password: pass })
-    });
+    try {
+        await startFaceIdModal("Registrando Rostro");
+        
+        let res = await fetch('/api/biometric/enroll/start', {
+            method: 'POST', headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ username: BIOMETRIC_USER })
+        });
+        let data = await safeParseJSON(res);
+        if (!res.ok) throw new Error(data.detail);
 
-    const data = await res.json();
-    if (!res.ok) return showToast(extractErrorMessage(data), 'error');
+        const frames = await captureFaceFrames(8, 400);
+        document.getElementById('faceIdStatus').innerText = "Procesando liveness...";
+        
+        res = await fetch('/api/biometric/enroll/face', {
+            method: 'POST', headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ challenge_id: data.challenge_id, username: BIOMETRIC_USER, frames_b64: frames, actions_performed: [] })
+        });
+        if (!res.ok) throw new Error((await safeParseJSON(res)).detail);
 
-    document.getElementById('masterCreateInput').value = '';
-    document.getElementById('masterCreateConfirmInput').value = '';
+        res = await fetch('/api/biometric/enroll/password', {
+            method: 'POST', headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ username: BIOMETRIC_USER, master_password: pass })
+        });
+        if (!res.ok) throw new Error((await safeParseJSON(res)).detail);
 
-    activeMasterPassword = pass;
-    currentVaultItems = [];
+        // --- ESTO ES LO QUE FALTABA ---
+        // Le decimos al backend que también cree la bóveda de contraseñas clásica
+        res = await fetch('/api/vault/create', {
+            method: 'POST', headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ master_password: pass })
+        });
+        if (!res.ok) throw new Error((await safeParseJSON(res)).detail);
+        // ------------------------------
 
-    document.getElementById('vaultCreateOverlay').classList.add('hidden');
-    document.getElementById('vaultContent').classList.remove('hidden');
-    renderVault();
-    startAutoLockTimer();
+        showToast("Bóveda y biometría creadas con éxito", "success");
+        activeMasterPassword = pass;
+        currentVaultItems = [];
+        
+        document.getElementById('vaultCreateOverlay').classList.add('hidden');
+        document.getElementById('vaultContent').classList.remove('hidden');
+        renderVault();
+        startAutoLockTimer();
+    } catch (e) {
+        showToast(e.message || "Falló el registro biométrico", "error");
+    } finally {
+        cancelFaceId();
+    }
 }
 
 async function changeMasterKey() {
@@ -613,3 +668,329 @@ document.addEventListener('keydown', (e) => {
         if (e.key === 'Escape') cancelActionModal();
     }
 });
+
+// ------------------------------------------------------------------
+// Validador de Integridad
+// ------------------------------------------------------------------
+let selectedIntegrityFile = null;
+
+const ALGO_BY_LENGTH = { 32: 'md5', 40: 'sha1', 64: 'sha256', 96: 'sha384', 128: 'sha512' };
+const WEBCRYPTO_NAME = { sha1: 'SHA-1', sha256: 'SHA-256', sha384: 'SHA-384', sha512: 'SHA-512' };
+
+function detectAlgoFromHash(hash) {
+    let clean = hash.trim().toLowerCase();
+    if (clean.includes(':')) clean = clean.split(':').pop();
+    clean = clean.replace(/\s/g, '');
+    return ALGO_BY_LENGTH[clean.length] || null;
+}
+
+function onIntegrityFileSelected(e) {
+    const file = e.target.files[0];
+    if (!file) return;
+    selectedIntegrityFile = file;
+    const sizeKb = (file.size / 1024).toFixed(1);
+    document.getElementById('fileDropLabel').innerText = `${file.name} (${sizeKb} KB)`;
+}
+
+function onExpectedHashInput() {
+    const hash = document.getElementById('expectedHashInput').value;
+    const algo = detectAlgoFromHash(hash);
+    const hint = document.getElementById('detectedAlgoHint');
+    if (!hash) {
+        hint.innerText = 'El algoritmo se detecta automáticamente según la longitud del hash.';
+        return;
+    }
+    hint.innerText = algo
+        ? `Algoritmo detectado: ${algo.toUpperCase()}`
+        : 'No se reconoce la longitud de este hash. Revisa que lo hayas copiado completo.';
+}
+
+async function computeFileHash(file, algo) {
+    const buffer = await file.arrayBuffer();
+
+    if (algo === 'md5') {
+        if (typeof SparkMD5 === 'undefined') {
+            throw new Error('No se pudo cargar el motor de MD5. Revisa tu conexión a internet.');
+        }
+        return SparkMD5.ArrayBuffer.hash(buffer);
+    }
+
+    const hashBuffer = await crypto.subtle.digest(WEBCRYPTO_NAME[algo], buffer);
+    return Array.from(new Uint8Array(hashBuffer)).map(b => b.toString(16).padStart(2, '0')).join('');
+}
+
+async function verifyIntegrity() {
+    const expectedHash = document.getElementById('expectedHashInput').value.trim();
+
+    if (!selectedIntegrityFile) return showToast('Selecciona un archivo primero.', 'warning');
+    if (!expectedHash) return showToast('Pega el hash esperado.', 'warning');
+
+    const algo = detectAlgoFromHash(expectedHash);
+    if (!algo) return showToast('No se reconoce el algoritmo por la longitud del hash.', 'error');
+
+    const btn = document.getElementById('verifyIntegrityBtn');
+    btn.disabled = true;
+    btn.innerText = 'Calculando hash...';
+
+    try {
+        const computedHash = await computeFileHash(selectedIntegrityFile, algo);
+
+        const res = await fetch('/api/integrity/compare', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ computed_hash: computedHash, expected_hash: expectedHash, algorithm: algo })
+        });
+        const data = await res.json();
+
+        renderIntegrityResult(data, algo);
+    } catch (err) {
+        showToast(err.message || 'No se pudo calcular el hash del archivo.', 'error');
+    } finally {
+        btn.disabled = false;
+        btn.innerText = 'Verificar integridad';
+    }
+}
+
+function renderIntegrityResult(data, algo) {
+    const box = document.getElementById('integrityResult');
+    box.classList.remove('hidden', 'border-ok-500/40', 'border-bad-500/40', 'result-animate');
+    void box.offsetWidth; // reinicia la animación si se verifica más de una vez
+    box.classList.add('result-animate');
+
+    if (data.is_valid) {
+        box.classList.add('border-ok-500/40');
+        box.innerHTML = `
+            <div class="flex items-center gap-2 text-ok-500 text-sm font-semibold">✅ Integridad verificada</div>
+            <p class="text-[11px] text-slate-400">${escapeHtml(data.message)}</p>
+            <p class="text-[11px] text-slate-500 data-text">Algoritmo: ${algo.toUpperCase()} · Hash: ${data.computed_hash.slice(0, 24)}...</p>
+        `;
+        showToast('El archivo coincide con el hash esperado.', 'success');
+    } else {
+        box.classList.add('border-bad-500/40');
+        box.innerHTML = `
+            <div class="flex items-center gap-2 text-bad-500 text-sm font-semibold">🚨 El archivo NO coincide</div>
+            <p class="text-[11px] text-slate-400">${escapeHtml(data.message)}</p>
+            <p class="text-[11px] text-slate-500 data-text">Esperado: ${data.expected_hash.slice(0, 24)}...</p>
+            <p class="text-[11px] text-slate-500 data-text">Calculado: ${data.computed_hash.slice(0, 24)}...</p>
+        `;
+        showToast('El hash no coincide. El archivo pudo ser modificado.', 'error');
+    }
+}
+
+// ------------------------------------------------------------------
+// Nubes de conocimiento — qué es cada tipo de hash, por qué se usa e importancia
+// ------------------------------------------------------------------
+const ALGO_KNOWLEDGE = {
+    md5: {
+        why: 'Se usó por años para checksums rápidos de archivos y detección de errores de copia.',
+        importance: 'Está roto criptográficamente: se pueden generar colisiones a propósito. Solo sirve para detectar errores accidentales, nunca para seguridad.',
+    },
+    sha1: {
+        why: 'Sucesor de MD5, ampliamente usado en Git y certificados antiguos.',
+        importance: 'Tiene colisiones conocidas desde 2017. Aceptable para verificación casual, pero evita usarlo donde la seguridad importe.',
+    },
+    sha256: {
+        why: 'Parte de la familia SHA-2. Es el estándar actual para verificar descargas, firmas digitales y blockchain.',
+        importance: 'No se conocen colisiones prácticas. Es la opción recomendada por defecto hoy en día.',
+    },
+    sha384: {
+        why: 'Variante de SHA-2 con salida más larga, usada en TLS y certificados de alta seguridad.',
+        importance: 'Tan segura como SHA-256, con margen extra contra ataques futuros a costa de un poco más de cómputo.',
+    },
+    sha512: {
+        why: 'La variante más larga de SHA-2, usada donde se requiere el máximo margen de seguridad.',
+        importance: 'Muy resistente a colisiones. Común en sistemas que priorizan seguridad sobre velocidad.',
+    },
+};
+
+const SECURITY_BADGE = {
+    secure: { label: 'Seguro', class: 'bg-ok-500/10 text-ok-500 border-ok-500/30' },
+    weak:   { label: 'Débil',  class: 'bg-warn-500/10 text-warn-500 border-warn-500/30' },
+    broken: { label: 'Roto',   class: 'bg-bad-500/10 text-bad-500 border-bad-500/30' },
+};
+
+async function loadAlgorithmClouds() {
+    algoCloudsLoaded = true;
+    const grid = document.getElementById('algoCloudsGrid');
+
+    try {
+        const res = await fetch('/api/integrity/algorithms');
+        const data = await res.json();
+
+        grid.innerHTML = '';
+        data.algorithms.forEach((algo, i) => {
+            const knowledge = ALGO_KNOWLEDGE[algo.name] || { why: 'Sin información adicional.', importance: '' };
+            const badge = SECURITY_BADGE[algo.security_level] || SECURITY_BADGE.weak;
+            const isRecommended = algo.name === data.recommendation;
+
+            grid.innerHTML += `
+                <div class="alert-item bg-base-900 border border-base-600 rounded p-3 space-y-1.5" style="animation-delay:${i * 80}ms">
+                    <div class="flex items-center justify-between">
+                        <span class="text-slate-100 font-semibold text-sm data-text">${algo.name.toUpperCase()}</span>
+                        <div class="flex items-center gap-1">
+                            ${isRecommended ? '<span class="text-[10px] border border-brass-500/40 text-brass-400 px-1.5 py-0.5 rounded">Recomendado</span>' : ''}
+                            <span class="text-[10px] border px-1.5 py-0.5 rounded ${badge.class}">${badge.label}</span>
+                        </div>
+                    </div>
+                    <p class="text-[11px] text-slate-500">${algo.hex_length} caracteres hexadecimales</p>
+                    <p class="text-[11px] text-slate-400"><strong class="text-slate-300">Uso:</strong> ${knowledge.why}</p>
+                    <p class="text-[11px] text-slate-400"><strong class="text-slate-300">Importancia:</strong> ${knowledge.importance}</p>
+                </div>
+            `;
+        });
+    } catch (err) {
+        grid.innerHTML = '<div class="text-bad-500 text-center py-6 col-span-2">No se pudo cargar la información de algoritmos.</div>';
+    }
+}
+// ==================================================================
+// BIOMETRÍA FACIAL (Face ID)
+// ==================================================================
+const BIOMETRIC_USER = "admin_local"; // El backend requiere un nombre de usuario
+let videoStream = null;
+
+// Enciende la cámara y muestra el modal estilo iOS
+async function startFaceIdModal(titleText) {
+    document.getElementById('faceIdTitle').innerText = titleText;
+    document.getElementById('faceIdStatus').innerText = "Mueve tu rostro lentamente...";
+    document.getElementById('faceIdProgress').style.width = '0%';
+    
+    document.getElementById('faceIdIcon').classList.add('hidden');
+    const video = document.getElementById('faceIdVideo');
+    video.classList.remove('hidden');
+    document.getElementById('faceIdModalOverlay').classList.remove('hidden');
+
+    try {
+        videoStream = await navigator.mediaDevices.getUserMedia({ video: { facingMode: "user" } });
+        video.srcObject = videoStream;
+        await new Promise(r => setTimeout(r, 1000)); // Esperar que la cámara enfoque
+    } catch (err) {
+        document.getElementById('faceIdStatus').innerText = "Error: Sin acceso a la cámara";
+        throw new Error("Cámara no disponible");
+    }
+}
+
+function cancelFaceId() {
+    if (videoStream) {
+        videoStream.getTracks().forEach(track => track.stop());
+        videoStream = null;
+    }
+    document.getElementById('faceIdModalOverlay').classList.add('hidden');
+}
+
+async function captureFaceFrames(count = 8, delayMs = 400) {
+    const video = document.getElementById('faceIdVideo');
+    const canvas = document.getElementById('faceIdCanvas');
+    const ctx = canvas.getContext('2d');
+    const frames = [];
+
+    // 1. Darle 2 segundos a la cámara para auto-enfocar y ajustar la luz
+    document.getElementById('faceIdStatus').innerText = "Enfocando... mira directamente.";
+    await new Promise(r => setTimeout(r, 2000));
+    
+    document.getElementById('faceIdStatus').innerText = "Analizando biometría...";
+
+    // 2. Tomar las fotos más lento
+    for (let i = 0; i < count; i++) {
+        ctx.drawImage(video, 0, 0, canvas.width, canvas.height);
+        let b64 = canvas.toDataURL('image/jpeg', 0.8).split(',')[1];
+        frames.push(b64);
+        
+        // Actualizar barra de progreso suavemente
+        document.getElementById('faceIdProgress').style.width = `${((i+1)/count)*100}%`;
+        await new Promise(r => setTimeout(r, delayMs)); 
+    }
+    return frames;
+}
+async function addSecondProfile() {
+    try {
+        await startFaceIdModal("Registrando Perfil 2");
+        
+        let res = await fetch('/api/biometric/login/start', { method: 'POST' });
+        let data = await res.json();
+        
+        const frames = await captureFaceFrames(8, 400); // Usa la nueva función lenta
+        document.getElementById('faceIdStatus').innerText = "Guardando biometría...";
+        
+        res = await fetch('/api/biometric/enroll/second_profile', {
+            method: 'POST', headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ challenge_id: data.challenge_id, username: BIOMETRIC_USER, frames_b64: frames, actions_performed: [] })
+        });
+        
+        if (!res.ok) throw new Error((await res.json()).detail);
+        showToast("Segundo perfil agregado. Cualquiera de los dos puede desbloquear ahora.", "success");
+    } catch (e) {
+        showToast(e.message, "error");
+    } finally {
+        cancelFaceId();
+    }
+}
+// Función para atrapar errores del servidor (500) y hacerlos legibles
+async function safeParseJSON(res) {
+    try {
+        return await res.json();
+    } catch (e) {
+        if (res.status === 500) {
+            return { detail: "El servidor de IA está saturado o falló. Revisa tu terminal." };
+        }
+        if (res.status === 413) {
+            return { detail: "La imagen capturada es demasiado pesada." };
+        }
+        return { detail: `Error desconocido de conexión (Código: ${res.status}).` };
+    }
+}
+async function unlockWithFaceId() {
+    try {
+        await startFaceIdModal("Desbloqueando Bóveda");
+        
+        // 1. Iniciar el desafío biométrico
+        let res = await fetch('/api/biometric/login/start', {
+            method: 'POST', 
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ username: BIOMETRIC_USER })
+        });
+        let data = await safeParseJSON(res);
+        if (!res.ok) throw new Error(data.detail || "Error al iniciar Face ID");
+
+        // 2. Capturar ráfaga de fotos
+        const frames = await captureFaceFrames(8, 400);
+        document.getElementById('faceIdStatus').innerText = "Autenticando...";
+        
+        // 3. Enviar rostros al backend
+        res = await fetch('/api/biometric/login/face', {
+            method: 'POST', 
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ 
+                challenge_id: data.challenge_id, 
+                username: BIOMETRIC_USER, 
+                frames_b64: frames, 
+                actions_performed: [] 
+            })
+        });
+        let resultData = await safeParseJSON(res);
+        if (!res.ok) {
+            // Manejo del estado criptográfico "cold start"
+            if (resultData.detail === "session_expired_unlock_vault_first") {
+                throw new Error("El servidor se reinició. Desbloquea con contraseña maestra por primera vez.");
+            }
+            throw new Error(resultData.detail || "Rostro no reconocido");
+        }
+
+        // 4. Si el servidor devuelve la bóveda directamente o habilita la sesión
+        showToast("Bóveda desbloqueada con Face ID", "success");
+        
+        // Ocultar pantalla de bloqueo y mostrar contenido
+        document.getElementById('vaultLockOverlay').classList.add('hidden');
+        document.getElementById('vaultContent').classList.remove('hidden');
+        
+        // Cargar los items (si tu backend devuelve los items en login/face, asígnalos aquí)
+        
+        currentVaultItems = resultData.items || [];
+        
+        renderVault();
+        startAutoLockTimer();
+    } catch (e) {
+        showToast(e.message, "error");
+    } finally {
+        cancelFaceId();
+    }
+}
