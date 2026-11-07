@@ -37,10 +37,13 @@ register_integrity_routes(app)
 # ============================================================
 # 2) Logger (se define ANTES del bloque biométrico)
 # ============================================================
-USER_HOME = Path.home()
-LOG_DIR = USER_HOME / ".fortihash" / "logs"
-LOG_DIR.mkdir(parents=True, exist_ok=True)
-LOG_FILE = LOG_DIR / "audit.log"
+try:
+    USER_HOME = Path.home()
+    LOG_DIR = USER_HOME / ".fortihash" / "logs"
+    LOG_DIR.mkdir(parents=True, exist_ok=True)
+    LOG_FILE = LOG_DIR / "audit.log"
+except OSError:
+    LOG_FILE = Path("audit.log")
 print(f"[FortiHash] Guardando logs de auditoría en: {LOG_FILE}")
 
 log_formatter = logging.Formatter(
@@ -81,6 +84,12 @@ from biometric_auth.middleware import (
     BiometricSessionMiddleware as _BSM,
 )
 from biometric_auth.router import register_biometric_routes as _reg_bio
+from biometric_auth.vault import (
+    unlock_biometrics_with_master_password,
+    update_biometrics_master_password,
+    clear_biometrics_session,
+    set_active_master_password,
+)
 
 app.add_middleware(_SHM)
 app.add_middleware(_CSRF)
@@ -221,6 +230,10 @@ def api_unlock_vault(payload: VaultUnlockRequest, request: Request):
         items = decrypt_vault_data(payload.master_password, encrypted_bytes)
         _register_success("unlock")
         logger.info(f"IP: {request.client.host} - Bóveda desbloqueada exitosamente.")
+        
+        # Sincronizar clave con el módulo biométrico para habilitar Face ID
+        unlock_biometrics_with_master_password(payload.master_password)
+
         return {"status": "success", "items": items}
     except ValueError as e:
         _register_failure("unlock", request.client.host)
@@ -234,6 +247,7 @@ def api_save_vault(payload: VaultSaveRequest, request: Request):
     try:
         with open(VAULT_FILE, "wb") as f:
             f.write(encrypted_bytes)
+        set_active_master_password(payload.master_password)
         logger.info(f"IP: {request.client.host} - Bóveda actualizada y cifrada ({len(data_dict)} registros).")
         return {"status": "success", "message": "Bóveda cifrada y guardada correctamente."}
     except Exception as e:
@@ -261,6 +275,10 @@ def api_change_master(payload: ChangeMasterKeyRequest, request: Request):
         with open(VAULT_FILE, "wb") as f:
             f.write(new_encrypted_bytes)
         _register_success("change_master")
+
+        # Actualizar clave maestra en módulo biométrico
+        update_biometrics_master_password(payload.old_master_password, payload.new_master_password)
+
         logger.warning(f"IP: {request.client.host} - Contraseña maestra reemplazada y bóveda re-cifrada.")
         return {"status": "success", "message": "Contraseña maestra actualizada y bóveda re-cifrada."}
     except ValueError:
@@ -287,6 +305,7 @@ def api_clear_vault(request: Request):
     FAILED_ATTEMPTS["unlock"] = {"count": 0, "locked_until": 0.0}
     FAILED_ATTEMPTS["change_master"] = {"count": 0, "locked_until": 0.0}
     FAILED_ATTEMPTS["biometric_login"] = {"count": 0, "locked_until": 0.0}
+    clear_biometrics_session()
     return {"status": "success", "message": "Bóveda eliminada por completo."}
 
 
@@ -305,6 +324,7 @@ def api_create_vault(payload: VaultCreateRequest, request: Request):
     encrypted_bytes = encrypt_vault_data(payload.master_password, [])
     with open(VAULT_FILE, "wb") as f:
         f.write(encrypted_bytes)
+    unlock_biometrics_with_master_password(payload.master_password)
     logger.info(f"IP: {request.client.host} - Nueva bóveda creada exitosamente.")
     return {"status": "success", "message": "Bóveda creada correctamente."}
 

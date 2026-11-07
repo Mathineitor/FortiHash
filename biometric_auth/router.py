@@ -40,6 +40,13 @@ from biometric_auth.vault import (
     StoredEmbedding,
     get_embedding_key,
     set_embedding_key,
+    get_active_master_password,
+    set_active_master_password,
+    clear_biometrics_session,
+    _PASSWORD_VERIFIER_PATH,
+    _save_password_verifier,
+    _load_password_verifier,
+    _compute_verifier,
 )
 
 logger = logging.getLogger("FortiHashAudit")
@@ -114,34 +121,6 @@ def _ensure_session_manager(request: Request) -> SessionManager:
     if not hasattr(request.app.state, "biometric_sessions"):
         request.app.state.biometric_sessions = SessionManager()
     return request.app.state.biometric_sessions
-
-
-_PASSWORD_VERIFIER_PATH = "biometric_password_verifier.json"
-
-
-def _save_password_verifier(username: str, user_id: str, salt: bytes, verifier: bytes) -> None:
-    data = {}
-    if os.path.exists(_PASSWORD_VERIFIER_PATH):
-        data = json.loads(open(_PASSWORD_VERIFIER_PATH).read())
-    data[username] = {
-        "user_id": user_id,
-        "salt_hex": salt.hex(),
-        "verifier_hex": verifier.hex(),
-    }
-    with open(_PASSWORD_VERIFIER_PATH, "w") as f:
-        json.dump(data, f, indent=2)
-
-
-def _load_password_verifier(username: str) -> dict | None:
-    if not os.path.exists(_PASSWORD_VERIFIER_PATH):
-        return None
-    data = json.loads(open(_PASSWORD_VERIFIER_PATH).read())
-    return data.get(username)
-
-
-def _compute_verifier(master_key: bytes) -> bytes:
-    import hashlib
-    return hashlib.sha256(master_key + b"fortihash-biometric-verifier-v1").digest()
 
 
 # ===============================================================
@@ -247,8 +226,9 @@ def register_biometric_routes(app) -> None:
         salt_user = new_salt()
         master_key = derive_biometric_master_key(payload.master_password, salt_user)
         pepper = get_or_create_pepper()
-        embedding_key = derive_embedding_key(master_key, new_salt(), pepper)
+        embedding_key = derive_embedding_key(master_key, salt_user, pepper)
         set_embedding_key(embedding_key)
+        set_active_master_password(payload.master_password)
 
         # SOLUCIÓN: Ahora que la llave de cifrado está generada, escribimos la bóveda en el disco duro
         vault = bstore.create(payload.username, stored)
@@ -345,11 +325,28 @@ def register_biometric_routes(app) -> None:
 
         pre_auth = sm.create_pre_auth(vault.user_id, vault.username, ip)
         _register_success("biometric_login")
+
+        # Cargar los items de la bóveda clásica si la sesión de clave maestra está activa
+        items = []
+        master_pwd = get_active_master_password()
+        if master_pwd:
+            from app.main import VAULT_FILE
+            from app.FortiHash import decrypt_vault_data
+            if os.path.exists(VAULT_FILE):
+                try:
+                    with open(VAULT_FILE, "rb") as f:
+                        encrypted_bytes = f.read()
+                    items = decrypt_vault_data(master_pwd, encrypted_bytes)
+                except Exception as e:
+                    logger.error(f"Error descifrando bóveda tras Face ID: {e}")
+
         return {
             "factor_passed": True,
             "liveness_score": lres.score,
             "pre_auth_token": pre_auth,
             "expires_at": time.time() + 30,
+            "items": items,
+            "master_password": master_pwd,
         }
 
     @app.post("/api/biometric/login/password", tags=["Biometric Auth"])
@@ -376,8 +373,9 @@ def register_biometric_routes(app) -> None:
             raise HTTPException(status_code=401, detail="wrong_password")
 
         pepper = get_or_create_pepper()
-        embedding_key = derive_embedding_key(master_key, new_salt(), pepper)
+        embedding_key = derive_embedding_key(master_key, salt, pepper)
         set_embedding_key(embedding_key)
+        set_active_master_password(payload.master_password)
 
         sm.consume_pre_auth(payload.pre_auth_token)
         sid, sess = sm.create_session(
@@ -405,6 +403,7 @@ def register_biometric_routes(app) -> None:
         if not sess:
             raise HTTPException(status_code=401, detail="invalid_session")
         sm.revoke(token)
+        clear_biometrics_session()
         logger.info(f"IP: {_ip(request)} - Logout biométrico: {sess.username}")
         return {"revoked": True}
 

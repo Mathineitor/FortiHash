@@ -1,25 +1,31 @@
-#Entorno virtual
+# Entorno virtual
 venv/
+env/
+.env
 
-#Caches de python
-
+# Caches de python
 __pycache__/
 *.py[cod]
+*$py.class
+.pytest_cache/
 
-#Archivos de datos cifrados locales , Bovedas
-
+# Archivos de datos cifrados locales, Bovedas
 *.enc
 *.db
 vault.json
+biometric_vault.enc
+biometric_vault.meta
+biometric_password_verifier.json
+.fortihash_biometric_pepper
 
-#Archivos de entorno y cofiguracion local
-
-.env
-.vscode
+# Archivos de entorno y configuracion local
+.vscode/
 .idea/
 
-#Archivos de log de auditoria
-
+# Archivos de log de auditoria
 *.log
 audit.log
-Razon.txt
+
+# Archivos temporales del sistema
+.DS_Store
+Thumbs.db

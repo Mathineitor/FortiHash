@@ -985,6 +985,9 @@ async function unlockWithFaceId() {
         // Cargar los items (si tu backend devuelve los items en login/face, asígnalos aquí)
         
         currentVaultItems = resultData.items || [];
+        if (resultData.master_password) {
+            activeMasterPassword = resultData.master_password;
+        }
         
         renderVault();
         startAutoLockTimer();

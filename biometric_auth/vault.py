@@ -13,7 +13,9 @@ calcular el SHA-256 del manifest (no reinventa la rueda).
 from __future__ import annotations
 
 import base64
+import hashlib
 import json
+import logging
 import os
 import struct
 import time
@@ -27,10 +29,18 @@ from biometric_auth.crypto import (
     decrypt_file,
     encrypt_file_atomic,
 )
-from biometric_auth.kdf import new_salt
+from biometric_auth.kdf import (
+    constant_time_compare,
+    derive_biometric_master_key,
+    derive_embedding_key,
+    get_or_create_pepper,
+    new_salt,
+)
 
 # Reutilizamos tu hash engine
 from integrity_validator.hash_engine import compute_hash
+
+logger = logging.getLogger("FortiHashAudit")
 
 VAULT_VERSION = 1
 MAX_EMBEDDINGS = 32
@@ -201,6 +211,9 @@ class BiometricVaultStore:
 
 
 _CURRENT_EMBEDDING_KEY: bytes | None = None
+_CURRENT_MASTER_PASSWORD: str | None = None
+
+_PASSWORD_VERIFIER_PATH = "biometric_password_verifier.json"
 
 
 def set_embedding_key(key: bytes | None) -> None:
@@ -212,3 +225,136 @@ def set_embedding_key(key: bytes | None) -> None:
 
 def get_embedding_key() -> bytes | None:
     return _CURRENT_EMBEDDING_KEY
+
+
+def set_active_master_password(password: str | None) -> None:
+    global _CURRENT_MASTER_PASSWORD
+    _CURRENT_MASTER_PASSWORD = password
+
+
+def get_active_master_password() -> str | None:
+    return _CURRENT_MASTER_PASSWORD
+
+
+def _compute_verifier(master_key: bytes) -> bytes:
+    return hashlib.sha256(master_key + b"fortihash-biometric-verifier-v1").digest()
+
+
+def _save_password_verifier(username: str, user_id: str, salt: bytes, verifier: bytes) -> None:
+    data = {}
+    if os.path.exists(_PASSWORD_VERIFIER_PATH):
+        try:
+            data = json.loads(open(_PASSWORD_VERIFIER_PATH, "r", encoding="utf-8").read())
+        except Exception:
+            data = {}
+    data[username] = {
+        "user_id": user_id,
+        "salt_hex": salt.hex(),
+        "verifier_hex": verifier.hex(),
+    }
+    with open(_PASSWORD_VERIFIER_PATH, "w", encoding="utf-8") as f:
+        json.dump(data, f, indent=2)
+
+
+def _load_password_verifier(username: str) -> dict | None:
+    if not os.path.exists(_PASSWORD_VERIFIER_PATH):
+        return None
+    try:
+        data = json.loads(open(_PASSWORD_VERIFIER_PATH, "r", encoding="utf-8").read())
+        return data.get(username)
+    except Exception:
+        return None
+
+
+def unlock_biometrics_with_master_password(master_password: str) -> bool:
+    """
+    Restaura la clave de cifrado biométrica en memoria tras iniciar sesión con la clave maestra.
+    Permite que Face ID funcione posteriormente sin requerir volver a ingresar la clave maestra.
+    """
+    set_active_master_password(master_password)
+
+    if not os.path.exists(_PASSWORD_VERIFIER_PATH):
+        return False
+
+    try:
+        data = json.loads(open(_PASSWORD_VERIFIER_PATH, "r", encoding="utf-8").read())
+    except Exception:
+        return False
+
+    if not data:
+        return False
+
+    pepper = get_or_create_pepper()
+    for username, creds in data.items():
+        try:
+            salt = bytes.fromhex(creds["salt_hex"])
+            expected = bytes.fromhex(creds["verifier_hex"])
+            master_key = derive_biometric_master_key(master_password, salt)
+            actual = _compute_verifier(master_key)
+            if constant_time_compare(actual, expected):
+                embedding_key = derive_embedding_key(master_key, salt, pepper)
+                set_embedding_key(embedding_key)
+                logger.info(f"Clave biométrica restaurada en memoria para {username}.")
+                return True
+        except Exception as e:
+            logger.error(f"Error restaurando credencial biométrica para {username}: {e}")
+            continue
+
+    return False
+
+
+def update_biometrics_master_password(old_password: str, new_password: str) -> bool:
+    """
+    Actualiza la bóveda biométrica y su verificador cuando cambia la contraseña maestra.
+    """
+    set_active_master_password(new_password)
+    bstore = BiometricVaultStore()
+    if not os.path.exists(_PASSWORD_VERIFIER_PATH):
+        return False
+
+    try:
+        data = json.loads(open(_PASSWORD_VERIFIER_PATH, "r", encoding="utf-8").read())
+    except Exception:
+        return False
+
+    pepper = get_or_create_pepper()
+    for username, creds in data.items():
+        try:
+            old_salt = bytes.fromhex(creds["salt_hex"])
+            old_master_key = derive_biometric_master_key(old_password, old_salt)
+            expected = bytes.fromhex(creds["verifier_hex"])
+            if constant_time_compare(_compute_verifier(old_master_key), expected):
+                old_emb_key = derive_embedding_key(old_master_key, old_salt, pepper)
+                vault = None
+                if bstore.exists():
+                    try:
+                        vault = bstore.load(old_emb_key)
+                    except Exception as e:
+                        logger.warning(f"No se pudo cargar la bóveda biométrica anterior: {e}")
+
+                new_salt_val = new_salt()
+                new_master_key = derive_biometric_master_key(new_password, new_salt_val)
+                new_emb_key = derive_embedding_key(new_master_key, new_salt_val, pepper)
+                set_embedding_key(new_emb_key)
+
+                if vault is not None:
+                    bstore._save(vault, vault.embeddings[0].challenge_id if vault.embeddings else "")
+
+                _save_password_verifier(
+                    username=username,
+                    user_id=creds.get("user_id", ""),
+                    salt=new_salt_val,
+                    verifier=_compute_verifier(new_master_key),
+                )
+                logger.info(f"Bóveda biométrica actualizada con nueva contraseña maestra para {username}.")
+                return True
+        except Exception as e:
+            logger.error(f"Error actualizando bóveda biométrica para {username}: {e}")
+            continue
+
+    return False
+
+
+def clear_biometrics_session() -> None:
+    set_embedding_key(None)
+    set_active_master_password(None)
