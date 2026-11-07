@@ -1,83 +1,58 @@
-FortiHash
-Descripción del Proyecto
-FortiHash es una aplicación diseñada para la gestión segura de contraseñas y datos sensibles. Su objetivo es proporcionar un entorno confiable y aislado para la generación, análisis y validación de credenciales, integrando prácticas modernas de ciberseguridad con una arquitectura modular y mantenible.
+# 🔐 FortiHash
 
-El proyecto combina cifrado AES‑256, derivación de claves mediante PBKDF2, análisis de entropía de contraseñas y verificación de filtraciones con el protocolo de privacidad k‑Anonymity de Have I Been Pwned.
+Un gestor de contraseñas y sistema de autenticación biométrica que corre 100% en local. Todo el procesamiento y cifrado se hace en tu máquina (localhost). Tus credenciales y datos faciales nunca tocan internet.
 
-Estructura del Repositorio
-plaintext
-FortiHash/
-│
-├── app/
-│   ├── __init__.py
-│   ├── main.py              # Configuración y servidor FastAPI (localhost only)
-│   ├── crypto_engine.py     # Generación criptográfica y cifrado AES-256
-│   ├── analyzer.py          # Expresiones regulares y cálculo de entropía
-│   ├── hibp_client.py       # Cliente para HIBP usando k-Anonymity
-│   └── static/
-│       ├── index.html       # UI del Dashboard
-│       ├── styles.css       # Estilos (CSS / Tailwind)
-│       └── app.js           # Lógica del cliente y peticiones fetch
-│
-├── tests/                   # Pruebas unitarias para motores de seguridad
-│   ├── test_crypto.py
-│   └── test_analyzer.py
-│
-├── .gitignore               # Exclusión de entornos, cachés y archivos cifrados
-├── CONTRIBUTING.md          # Guía para colaboradores
-├── LICENSE                  # Licencia de código abierto (MIT)
-├── README.md                # Documentación técnica del proyecto
-└── requirements.txt         # Dependencias del proyecto
+## ¿Qué incluye?
 
-Características Principales
-Cifrado AES‑256 con claves derivadas mediante PBKDF2HMAC.
+* **Bóveda de contraseñas:** Cifrada con AES-256 (Fernet) y claves derivadas por PBKDF2HMAC. Incluye generador de claves y revisa filtraciones en *Have I Been Pwned* usando k-Anonymity (solo manda 5 caracteres del hash).
+* **Face ID Local:** Usa InsightFace para reconocimiento facial. Tiene liveness detection (parpadeos, movimiento de cabeza, análisis de textura) para evitar que te engañen con una foto. Los datos biométricos se guardan en una bóveda separada cifrada con AES-256-GCM.
+* **Auditoría del sistema:** Escanea puertos en escucha real (leyendo `/proc/net` o usando `psutil`) y alerta sobre procesos sospechosos o ejecutables raros en carpetas temporales.
+* **Validador de archivos:** Calcula hashes (MD5, SHA-256, etc.) directo en el navegador para comprobar la integridad de tus descargas.
 
-Servidor local aislado en 127.0.0.1 para evitar exposición en red.
+## Stack técnico
 
-Generación aleatoria segura con la librería estándar secrets.
+* **Backend:** Python, FastAPI, Uvicorn
+* **Criptografía:** Cryptography (Fernet, AES-GCM, HKDF)
+* **Biometría & IA:** InsightFace, OpenCV, NumPy
+* **Frontend:** Vanilla JS, HTML, Tailwind CSS
 
-Validación de contraseñas mediante expresiones regulares y cálculo de entropía.
+## Instalación y uso
 
-Consulta a Have I Been Pwned usando k‑Anonymity para proteger la privacidad.
-
-Pruebas unitarias que garantizan la fiabilidad del motor criptográfico y del analizador.
-
-Interfaz web ligera con HTML, CSS y JavaScript para interacción básica.
-
-Requisitos Previos
-Python 3.10 o superior
-
-Git instalado
-
-Librerías: cryptography, fastapi, uvicorn, pydantic, requests
-
-Instalación y Configuración
-Clonar el repositorio:
-
-bash
-git clone         
+1. **Clona el repositorio:**
+```bash
+git clone https://github.com/TU_USUARIO/FortiHash.git
 cd FortiHash
-Crear y activar entorno virtual:
+Crea y activa un entorno virtual (muy recomendado para aislar las librerías de IA):
 
-bash
+En Linux / macOS:
+
+Bash
 python3 -m venv venv
 source venv/bin/activate
-Instalar dependencias:
+En Windows:
 
-bash
+PowerShell
+python -m venv venv
+.\venv\Scripts\activate
+Instala las dependencias:
+
+Bash
 pip install -r requirements.txt
-Ejecución del Servidor
-Inicia el servidor en modo local:
+Levanta el servidor:
 
-bash
-uvicorn app.main:app --host 127.0.0.1 --port 8000
-Accede a la interfaz en http://127.0.0.1:8000.
+Bash
+./run.sh
+(Si usas Windows , linux o mac , prefieres hacerlo a mano, corre: uvicorn app.main:app --host 127.0.0.1 --port 8000 --reload)
 
-Seguridad y Privacidad
-El servidor escucha únicamente en 127.0.0.1.
-
-Las contraseñas nunca se almacenan en texto plano.
-
-La clave derivada se mantiene solo durante la sesión activa.
-
-La verificación en HIBP se realiza con k‑Anonymity, enviando únicamente los primeros 5 caracteres del hash SHA‑1.
+Estructura principal
+Plaintext
+FortiHash/
+├── app/
+│   ├── FortiHash.py          # Core criptográfico
+│   ├── main.py               # API y middlewares (anti-CSRF, Localhost-only)
+│   └── static/               # Frontend
+├── biometric_auth/           # Lógica de Face ID y bóveda biométrica separada
+├── integrity_validator/      # Módulo de validación de hashes
+├── port_analyzer/            # Escaneo de red y heurística de procesos
+└── run.sh                    # Script de arranque
+Nota: Este es un proyecto estrictamente local. Si olvidas tu contraseña maestra, no hay backend en la nube ni correo de recuperación. Tendrás que borrar la bóveda y empezar de cero.
