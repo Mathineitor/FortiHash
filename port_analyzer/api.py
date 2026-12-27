@@ -1,5 +1,6 @@
 """
 Endpoints FastAPI para integrar el port analyzer.
+Incluye metadatos extendidos desde /proc/<pid>/ y detección Mini-EDR.
 """
 
 from fastapi import Request, HTTPException
@@ -24,6 +25,39 @@ def register_port_routes(app):
             f"{len(result['alerts'])} alertas, {result['stats']['critical']} críticos."
         )
         return result
+
+    @app.get("/api/system/ports/detail", tags=["Auditoría de Sistema"])
+    def api_scan_ports_detail(request: Request):
+        """Endpoint detallado con metadatos completos de procesos."""
+        result = scan_listening_ports()
+        if result.get("status") == "error":
+            logger.error(f"IP: {request.client.host} - {result.get('detail')}")
+            raise HTTPException(status_code=500, detail=result.get("detail"))
+        return result
+
+    @app.get("/api/system/ports/stats", tags=["Auditoría de Sistema"])
+    def api_port_stats(request: Request):
+        """Estadísticas resumidas con conteo por severidad."""
+        result = scan_listening_ports()
+        if result.get("status") == "error":
+            raise HTTPException(status_code=500, detail=result.get("detail"))
+        return {
+            "total_ports": result["total_listening"],
+            "by_verdict": {
+                "critical": result["stats"]["critical"],
+                "suspicious": result["stats"]["suspicious"],
+                "legit": result["stats"]["legit"],
+                "known": result["stats"]["known"],
+                "unknown": result["stats"]["unknown"],
+            },
+            "alerts_count": len(result["alerts"]),
+            "by_severity": {
+                "CRITICAL": sum(1 for a in result["alerts"] if a.get("level") == "critical"),
+                "HIGH": sum(1 for a in result["alerts"] if a.get("level") == "warning"),
+                "MEDIUM": sum(1 for a in result["alerts"] if len(a.get("reasons", [])) > 0 and "temporal" in str(a.get("reasons", [])).lower()),
+                "LOW": sum(1 for a in result["alerts"] if a.get("level") == "info"),
+            }
+        }
 
     @app.get("/api/system/suspicious-files", tags=["Auditoría de Sistema"])
     def api_scan_files(request: Request):

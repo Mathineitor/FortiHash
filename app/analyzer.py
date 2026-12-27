@@ -70,7 +70,7 @@ def check_pwned_k_anonymity(password: str) -> int:
     Solo envía los primeros 5 caracteres del hash SHA-1 a la API.
     Retorna la cantidad de veces que la clave ha sido expuesta.
     """
-    sha1_hash = hashlib.sha1(password.encode("utf-8")).hexdigest().upper()
+    sha1_hash = hashlib.sha1(password.encode("utf-8"), usedforsecurity=False).hexdigest().upper()
     prefix = sha1_hash[:5]
     suffix = sha1_hash[5:]
 

@@ -25,13 +25,15 @@ from starlette.middleware.base import BaseHTTPMiddleware
 from starlette.requests import Request
 from starlette.responses import JSONResponse, Response
 
+from app.vault_session import SESSION_COOKIE_NAME
+
 ALLOWED_HOSTS = {"127.0.0.1", "localhost", "::1"}
 TRUSTED_ORIGINS = {
     "http://127.0.0.1:8000", "http://localhost:8000",
     "http://127.0.0.1:3000", "http://localhost:3000",
 }
 SAFE_METHODS = {"GET", "HEAD", "OPTIONS"}
-PROTECTED_PREFIXES = ("/api/biometric/",)
+PROTECTED_PREFIXES = ("/api/biometric/", "/api/vault/", "/api/integrity/")
 
 
 # ================================================================
@@ -55,22 +57,49 @@ class LocalhostOnlyMiddleware(BaseHTTPMiddleware):
 
 
 # ================================================================
-# 2) CSRF
+# 2) CSRF - FAIL-CLOSED: always enforce for cookie-bearing requests
 # ================================================================
 class CSRFMiddleware(BaseHTTPMiddleware):
     async def dispatch(self, request: Request, call_next) -> Response:
         if request.method not in SAFE_METHODS and \
            any(request.url.path.startswith(p) for p in PROTECTED_PREFIXES):
-            if not self._check_origin(request):
-                return JSONResponse(
-                    status_code=403,
-                    content={"error": "csrf_rejected", "code": "CSRF"},
-                )
+            origin = request.headers.get("origin")
+            referer = request.headers.get("referer")
+
+            # Fail-closed: if request has session cookie, MUST have valid Origin/Referer
+            # Allow same-origin requests without Origin/Referer when Host matches
+            # (LocalhostOnlyMiddleware already restricts host to 127.0.0.1/localhost)
+            has_session_cookie = request.cookies.get(SESSION_COOKIE_NAME)
+            if has_session_cookie:
+                if not origin and not referer:
+                    # Same-origin request without Origin/Referer: allow if Host matches
+                    # the request URL host. LocalhostOnlyMiddleware already restricts the
+                    # host to 127.0.0.1/localhost, so this is safe and avoids breaking
+                    # same-origin fetch() calls that don't send Origin/Referer headers.
+                    if not self._check_origin(request):
+                        return JSONResponse(
+                            status_code=403,
+                            content={"error": "csrf_rejected", "code": "CSRF"},
+                        )
+                # Validate Origin against TRUSTED_ORIGINS or custom token CSRF
+                elif not self._check_origin(request):
+                    return JSONResponse(
+                        status_code=403,
+                        content={"error": "csrf_rejected", "code": "CSRF"},
+                    )
         return await call_next(request)
 
     def _check_origin(self, request: Request) -> bool:
         candidate = request.headers.get("origin") or request.headers.get("referer")
         if not candidate:
+            # Same-origin request without Origin/Referer: allow if Host matches
+            # the request URL host. LocalhostOnlyMiddleware already restricts the
+            # host to 127.0.0.1/localhost, so this is safe and avoids breaking
+            # same-origin fetch() calls that don't send Origin/Referer headers.
+            host = request.headers.get("host", "").split(":")[0]
+            url_host = request.url.hostname
+            if host and url_host and host == url_host:
+                return True
             return False
         try:
             parsed = urlparse(candidate)

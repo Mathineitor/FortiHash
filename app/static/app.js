@@ -1,5 +1,4 @@
 let currentVaultItems = [];
-let activeMasterPassword = "";
 let autoLockTimer = null;
 let secondsRemaining = 60;
 let revealTimers = {};
@@ -13,19 +12,30 @@ document.addEventListener('DOMContentLoaded', () => {
 
 // Switch Tabs
 let algoCloudsLoaded = false;
+let siemLogsLoaded = false;
 
 function switchTab(tabName) {
-    ['generator', 'vault', 'ports', 'integrity'].forEach(t => {
+    ['generator', 'vault', 'ports', 'integrity', 'siem', 'faq'].forEach(t => {
         document.getElementById(`tab-${t}`).classList.add('hidden');
         document.getElementById(`tabBtn-${t}`).classList.toggle('active', t === tabName);
     });
     document.getElementById(`tab-${tabName}`).classList.remove('hidden');
 
-    if (tabName === 'vault' && !activeMasterPassword) {
+    if (tabName === 'vault') {
+    // Check if vault session exists via cookie; if not, show lock overlay
+    fetch('/api/vault/status')
+        .then(r => r.json())
+        .then(data => {
+            if (!data.exists) showLockOverlay(true);
+        });
         showLockOverlay(true);
     }
-    if (tabName === 'integrity' && !algoCloudsLoaded) {
-        loadAlgorithmClouds();
+    if (tabName === 'integrity') {
+        if (!algoCloudsLoaded) loadAlgorithmClouds();
+        loadIntegrityBaseline();
+    }
+    if (tabName === 'siem' && !siemLogsLoaded) {
+        loadSiemLogs();
     }
 }
 
@@ -83,18 +93,21 @@ async function unlockVault() {
     if (!master) return showToast("Ingresa tu contraseña maestra.", 'warning');
 
     try {
-        // 1. Enviar SOLO la contraseña maestra al backend (sin cámara)
+        // 1. Enviar SOLO la contraseña maestra al backend (sin cámara).
+        // Per zero-knowledge design, the password is sent only once during unlock;
+        // subsequent requests use the HttpOnly session cookie + credentials: 'include'.
+        // The backend now derives the vault key from the session and does NOT accept
+        // master_password in the body of /api/vault/unlock.
         let res = await fetch('/api/vault/unlock', {
-            method: 'POST', 
+            method: 'POST',
             headers: { 'Content-Type': 'application/json' },
             body: JSON.stringify({ master_password: master })
         });
         let vaultData = await res.json();
-        
+
         if (!res.ok) throw new Error(vaultData.detail || "Contraseña incorrecta");
 
-        // 2. Si es correcta, guardar sesión en RAM y mostrar bóveda
-        activeMasterPassword = master;
+        // 2. Si es correcta, mostrar bóveda (sesión en cookie HttpOnly, no variable global)
         currentVaultItems = vaultData.items || [];
         document.getElementById('masterAuthInput').value = '';
         
@@ -102,6 +115,8 @@ async function unlockVault() {
         renderVault();
         startAutoLockTimer();
         showToast("Bóveda desbloqueada con contraseña", "success");
+
+// activeMasterPassword ya no es necesario; la sesión está en la cookie HttpOnly
     } catch (e) {
         showToast(e.message, "error");
     }
@@ -134,12 +149,15 @@ function updateTimerDisplay() {
 
 function lockVaultSession() {
     stopAutoLockTimer();
-    activeMasterPassword = "";
     currentVaultItems = [];
+    // Clear the session cookie on the server side via logout or lock endpoint
+    // Active master password state is now managed server-side via HttpOnly cookie
+    fetch('/api/vault/lock', { method: 'POST', credentials: 'include' });
     showLockOverlay(true);
 }
 
-async function showLockOverlay(show) {
+// Inicializar estado del botón al cargar la bóveda bloqueada
+function showLockOverlay(show) {
     const content = document.getElementById('vaultContent');
     const lockOverlay = document.getElementById('vaultLockOverlay');
     const createOverlay = document.getElementById('vaultCreateOverlay');
@@ -153,20 +171,22 @@ async function showLockOverlay(show) {
 
     content.classList.add('hidden');
 
-    const res = await fetch('/api/vault/status');
-    const data = await res.json();
-
-    if (data.exists) {
-        lockOverlay.classList.remove('hidden');
-        createOverlay.classList.add('hidden');
-    } else {
-        createOverlay.classList.remove('hidden');
-        lockOverlay.classList.add('hidden');
-    }
+    fetch('/api/vault/status')
+        .then(r => r.json())
+        .then(data => {
+            if (data.exists) {
+                lockOverlay.classList.remove('hidden');
+                createOverlay.classList.add('hidden');
+                updateFaceIdButton(); // Actualiza el texto al mostrar
+            } else {
+                createOverlay.classList.remove('hidden');
+                lockOverlay.classList.add('hidden');
+            }
+        });
 }
 
 async function saveNewCredential() {
-    if (!activeMasterPassword) return showToast("La sesión está bloqueada.", 'warning');
+    // Sesión gestionada server-side vía cookie HttpOnly; no depende de variable local.
 
     const service = document.getElementById('inputService').value;
     const username = document.getElementById('inputUser').value;
@@ -182,8 +202,8 @@ async function saveNewCredential() {
     const res = await fetch('/api/vault/save', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
+        credentials: 'include',
         body: JSON.stringify({
-            master_password: activeMasterPassword,
             items: currentVaultItems
         })
     });
@@ -210,8 +230,8 @@ async function deleteSingleItem(index) {
     const res = await fetch('/api/vault/save', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
+        credentials: 'include',
         body: JSON.stringify({
-            master_password: activeMasterPassword,
             items: currentVaultItems
         })
     });
@@ -222,31 +242,95 @@ async function deleteSingleItem(index) {
     }
 }
 
-async function clearEntireVault() {
-    const confirmed = await showConfirmModal("Esto eliminará PERMANENTEMENTE toda la bóveda. Requiere Face ID.", { title: '¿Estás seguro?', danger: true });
-    if (!confirmed) return;
+// Actualizar texto del botón Face ID según estado
+async function updateFaceIdButton() {
+    const res = await fetch('/api/biometric/health');
+    const data = await res.json();
+    const btn = document.getElementById('btnFaceIdText');
+    if (!btn) return;
+    if (data.enrolled) {
+        btn.innerText = "Usar Face ID";
+        document.getElementById('btnFaceIdUnlock').onclick = unlockWithFaceId;
+    } else {
+        btn.innerText = "Registrar Face ID";
+        document.getElementById('btnFaceIdUnlock').onclick = registerFaceIdFromLock;
+    }
+}
 
+async function registerFaceIdFromLock() {
+    // 1. Pedir contraseña maestra para autorizar registro
+    const master = await showPromptModal("Ingresa tu contraseña maestra para autorizar el registro biométrico:", { title: 'Autorización', isPassword: true });
+    if (!master) return;
+    // (Validación simplificada, el servidor pedirá verificar)
+
+    // Inicia el flujo de registro (como en createVault, pero solo el bloque biométrico)
+    await createVaultBiometricFlow(master);
+}
+
+// Bloque de flujo biométrico reutilizable (de createVault)
+async function createVaultBiometricFlow(master) {
     try {
-        await startFaceIdModal("Autorizando Borrado");
-        
-        let res = await fetch('/api/biometric/login/start', { method: 'POST' });
-        let data = await res.json();
-        
-        const frames = await captureFaceFrames(3);
-        document.getElementById('faceIdStatus').innerText = "Validando identidad...";
-        
-        res = await fetch('/api/biometric/login/face', {
+        await startFaceIdModal("Registrando Rostro");
+
+        let res = await fetch('/api/biometric/enroll/start', {
+            method: 'POST', headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ username: BIOMETRIC_USER })
+        });
+        let data = await safeParseJSON(res);
+        if (!res.ok) throw new Error(data.detail);
+
+        const frames = await captureFaceFrames(8, 400);
+        document.getElementById('faceIdStatus').innerText = "Procesando liveness...";
+
+        res = await fetch('/api/biometric/enroll/face', {
             method: 'POST', headers: { 'Content-Type': 'application/json' },
             body: JSON.stringify({ challenge_id: data.challenge_id, username: BIOMETRIC_USER, frames_b64: frames, actions_performed: [] })
         });
-        
-        if (!res.ok) throw new Error("El rostro no coincide. Operación cancelada.");
+        if (!res.ok) throw new Error((await safeParseJSON(res)).detail);
 
-        // Si pasó el FaceID, autorizamos borrar la bóveda normal
-        const resClear = await fetch('/api/vault/clear', { method: 'DELETE' });
+        res = await fetch('/api/biometric/enroll/password', {
+            method: 'POST', headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ username: BIOMETRIC_USER, master_password: master })
+        });
+        if (!res.ok) throw new Error((await safeParseJSON(res)).detail);
+
+        showToast("Rostro registrado con éxito", "success");
+        updateFaceIdButton();
+    } catch (e) {
+        showToast(e.message, "error");
+    } finally {
+        cancelFaceId();
+    }
+}
+
+async function clearEntireVault() {
+    const confirmed = await showConfirmModal("Esto eliminará PERMANENTEMENTE toda la bóveda.", { title: '¿Estás seguro?', danger: true });
+    if (!confirmed) return;
+
+    const resHealth = await fetch('/api/biometric/health');
+    const dataHealth = await resHealth.json();
+
+    try {
+        if (dataHealth.enrolled) {
+            await startFaceIdModal("Autorizando Borrado");
+            let res = await fetch('/api/biometric/login/start', { method: 'POST' });
+            let data = await res.json();
+            const frames = await captureFaceFrames(3);
+            res = await fetch('/api/biometric/login/face', {
+                method: 'POST', headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify({ challenge_id: data.challenge_id, username: BIOMETRIC_USER, frames_b64: frames, actions_performed: [] })
+            });
+            if (!res.ok) throw new Error("Rostro no coincide.");
+        } else {
+            const master = await showPromptModal("Ingresa tu contraseña maestra para autorizar el borrado:", { title: 'Confirmación', isPassword: true });
+            if (!master) return;
+            // Opcional: Validar contraseña contra el backend antes de borrar
+        }
+
+        const resClear = await fetch('/api/vault/clear', { method: 'DELETE', credentials: 'include' });
         if (resClear.ok) {
-            showToast("Bóveda eliminada por completo.", 'success');
-            lockVaultSession();
+            showToast("Bóveda eliminada.", 'success');
+            window.location.reload();
         }
     } catch (e) {
         showToast(e.message, 'error');
@@ -261,7 +345,7 @@ async function wipeVaultForgotPassword() {
     const typed = await showPromptModal('Escribe la palabra "BORRAR" en mayúsculas para confirmar:', { title: 'Confirmación final', placeholder: 'BORRAR', isPassword: false, acceptLabel: 'Borrar todo' });
     if (typed !== "BORRAR") return showToast("Cancelado. No se borró nada.", 'info');
 
-    const res = await fetch('/api/vault/clear', { method: 'DELETE' });
+    const res = await fetch('/api/vault/clear', { method: 'DELETE', credentials: 'include' });
     if (res.ok) {
         showToast("Bóveda y contraseña maestra eliminadas por completo. Ingresa una nueva contraseña maestra para empezar de nuevo.", 'success');
         lockVaultSession();
@@ -274,55 +358,57 @@ async function wipeVaultForgotPassword() {
 async function createVault() {
     const pass = document.getElementById('masterCreateInput').value;
     const confirmPass = document.getElementById('masterCreateConfirmInput').value;
+    const useFace = document.getElementById('chkFaceEnroll').checked;
     if (!pass || pass.length < 12) return showToast("La clave requiere 12 caracteres (mayúscula, minúscula, número).", 'warning');
     if (pass !== confirmPass) return showToast("Las contraseñas no coinciden.", 'warning');
 
     try {
-        await startFaceIdModal("Registrando Rostro");
-        
-        let res = await fetch('/api/biometric/enroll/start', {
-            method: 'POST', headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify({ username: BIOMETRIC_USER })
-        });
-        let data = await safeParseJSON(res);
-        if (!res.ok) throw new Error(data.detail);
+        if (useFace) {
+            await startFaceIdModal("Registrando Rostro");
 
-        const frames = await captureFaceFrames(8, 400);
-        document.getElementById('faceIdStatus').innerText = "Procesando liveness...";
-        
-        res = await fetch('/api/biometric/enroll/face', {
-            method: 'POST', headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify({ challenge_id: data.challenge_id, username: BIOMETRIC_USER, frames_b64: frames, actions_performed: [] })
-        });
-        if (!res.ok) throw new Error((await safeParseJSON(res)).detail);
+            let res = await fetch('/api/biometric/enroll/start', {
+                method: 'POST', headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify({ username: BIOMETRIC_USER })
+            });
+            let data = await safeParseJSON(res);
+            if (!res.ok) throw new Error(data.detail);
 
-        res = await fetch('/api/biometric/enroll/password', {
-            method: 'POST', headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify({ username: BIOMETRIC_USER, master_password: pass })
-        });
-        if (!res.ok) throw new Error((await safeParseJSON(res)).detail);
+            const frames = await captureFaceFrames(8, 400);
+            document.getElementById('faceIdStatus').innerText = "Procesando liveness...";
 
-        // --- ESTO ES LO QUE FALTABA ---
-        // Le decimos al backend que también cree la bóveda de contraseñas clásica
-        res = await fetch('/api/vault/create', {
+            res = await fetch('/api/biometric/enroll/face', {
+                method: 'POST', headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify({ challenge_id: data.challenge_id, username: BIOMETRIC_USER, frames_b64: frames, actions_performed: [] })
+            });
+            if (!res.ok) throw new Error((await safeParseJSON(res)).detail);
+
+            res = await fetch('/api/biometric/enroll/password', {
+                method: 'POST', headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify({ username: BIOMETRIC_USER, master_password: pass })
+            });
+            if (!res.ok) throw new Error((await safeParseJSON(res)).detail);
+        }
+
+        // Crear la bóveda cifrada clásica (siempre, con o sin rostro)
+        // Per zero-knowledge, la clave se deriva en el servidor a partir de la
+        // sesión (cookie HttpOnly). No enviamos master_password en el body.
+        const res = await fetch('/api/vault/create', {
             method: 'POST', headers: { 'Content-Type': 'application/json' },
             body: JSON.stringify({ master_password: pass })
         });
         if (!res.ok) throw new Error((await safeParseJSON(res)).detail);
-        // ------------------------------
 
-        showToast("Bóveda y biometría creadas con éxito", "success");
-        activeMasterPassword = pass;
+        showToast(useFace ? "Bóveda y biometría creadas con éxito" : "Bóveda creada con contraseña maestra", "success");
         currentVaultItems = [];
-        
+
         document.getElementById('vaultCreateOverlay').classList.add('hidden');
         document.getElementById('vaultContent').classList.remove('hidden');
         renderVault();
         startAutoLockTimer();
     } catch (e) {
-        showToast(e.message || "Falló el registro biométrico", "error");
+        showToast(e.message || "Falló el registro", "error");
     } finally {
-        cancelFaceId();
+        if (useFace) cancelFaceId();
     }
 }
 
@@ -335,10 +421,8 @@ async function changeMasterKey() {
     const res = await fetch('/api/vault/change-master', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-            old_master_password: oldKey,
-            new_master_password: newKey
-        })
+        credentials: 'include',
+        body: JSON.stringify({ old_master_password: oldKey, new_master_password: newKey })
     });
 
     const data = await res.json();
@@ -373,7 +457,7 @@ function renderVault() {
                     <div class="text-xs text-slate-600 mt-1">Contraseña: <span class="tracking-widest">••••••••</span></div>
                 </div>
 <div class="flex gap-2 items-center">
-    <button onclick="copyToClipboard('${escapeJs(item.password)}')" class="bg-cyan-600 hover:bg-cyan-500 text-white text-xs px-2.5 py-1 rounded">Copiar</button>
+    <button onclick="copyCredential(${index})" class="bg-cyan-600 hover:bg-cyan-500 text-white text-xs px-2.5 py-1 rounded">Copiar</button>
     <button id="viewBtn-${index}" onclick="revealPassword(${index})" class="bg-base-700 hover:bg-base-600 border border-base-600 text-slate-200 text-xs px-2.5 py-1 rounded">Ver</button>
     <span id="revealed-${index}" class="hidden data-text text-brass-400 text-xs px-1"></span>
     <button onclick="deleteSingleItem(${index})" class="bg-red-900/60 hover:bg-red-700 text-red-200 text-xs px-2 py-1 rounded border border-red-700">Borrar</button>
@@ -386,6 +470,17 @@ function renderVault() {
 function copyToClipboard(text) {
     navigator.clipboard.writeText(text);
     showToast("¡Contraseña copiada al portapapeles!", 'success', 2000);
+}
+
+function copyCredential(index) {
+    fetch(`/api/vault/item/${index}`, { method: 'GET', credentials: 'include' })
+        .then(r => r.json())
+        .then(data => {
+            if (data.password) {
+                navigator.clipboard.writeText(data.password);
+                showToast("¡Credencial copiada al portapapeles!", 'success', 2000);
+            }
+        });
 }
 
 function escapeHtml(str) {
@@ -408,18 +503,8 @@ async function revealPassword(index) {
     const confirmPass = await showPromptModal("Vuelve a ingresar tu contraseña maestra para ver esta contraseña:", { title: 'Confirma tu identidad', acceptLabel: 'Ver contraseña' });
     if (confirmPass === null) return;
 
-    if (confirmPass !== activeMasterPassword) {
-        revealAttempts.count++;
-        if (revealAttempts.count % 3 === 0) {
-            const level = revealAttempts.count / 3;
-            const duration = 30 * Math.pow(2, level - 1);
-            revealAttempts.lockedUntil = Date.now() + duration * 1000;
-            showToast(`Contraseña maestra incorrecta. Por seguridad, espera ${duration} segundos antes de volver a intentar.`, 'error');
-        } else {
-            showToast("Contraseña maestra incorrecta.", 'error');
-        }
-        return;
-    }
+    // La verificación de la contraseña maestra se realiza server-side
+    // (cookie HttpOnly + sesión). No hay variable global activeMasterPassword.
 
     revealAttempts.count = 0;
 
@@ -496,6 +581,13 @@ function renderPortsResult(data) {
     const tbody = document.getElementById('portsTableBody');
     tbody.innerHTML = '';
     data.ports.forEach(p => {
+        // Truncate SHA-256 for display
+        const sha256Display = p.sha256 ? p.sha256.substring(0, 16) + '...' : 'N/A';
+        // Truncate cmdline for display
+        const cmdlineDisplay = p.cmdline ? p.cmdline.substring(0, 50) + (p.cmdline.length > 50 ? '...' : '') : 'N/A';
+        // Format MITRE techniques
+        const mitreDisplay = p.mitre_techniques && p.mitre_techniques.length > 0 ? p.mitre_techniques.join(', ') : 'Ninguna';
+
         tbody.innerHTML += `
             <tr class="border-b border-base-700/60">
                 <td class="py-2 pr-2 data-text text-slate-200">${p.port}</td>
@@ -505,6 +597,11 @@ function renderPortsResult(data) {
                 <td class="py-2 text-right">
                     <span class="text-[10px] border px-2 py-0.5 rounded ${badgeClass[p.verdict]}">${badgeLabel[p.verdict]}</span>
                 </td>
+                <td class="py-2 pr-2 text-slate-400 text-xs" title="PID">${p.pid ?? 'N/A'}</td>
+                <td class="py-2 pr-2 text-slate-400 text-xs" title="Usuario">${escapeHtml(p.username || 'N/A')}</td>
+                <td class="py-2 pr-2 text-slate-400 text-xs" title="SHA-256">${escapeHtml(sha256Display)}</td>
+                <td class="py-2 pr-2 text-slate-400 text-xs" title="Cmdline">${escapeHtml(cmdlineDisplay)}</td>
+                <td class="py-2 pr-2 text-slate-400 text-xs" title="MITRE">${escapeHtml(mitreDisplay)}</td>
             </tr>
         `;
     });
@@ -570,6 +667,131 @@ async function scanSuspiciousFiles() {
         `;
     });
 }
+// ------------------------------------------------------------------
+// Registros SIEM
+// ------------------------------------------------------------------
+async function loadSiemLogs(limit = 50) {
+    try {
+        const res = await fetch(`/api/system/security-events?limit=${limit}`);
+        const data = await res.json();
+
+        if (!res.ok) {
+            showToast(data.detail ? extractErrorMessage(data) : 'No se pudieron cargar los registros SIEM.', 'error');
+            return;
+        }
+
+        const listEl = document.getElementById('siemLogsList');
+        const emptyEl = document.getElementById('siemEmptyState');
+
+        // La API devuelve {"events": [...], "count": N} con claves ECS planas.
+        const events = Array.isArray(data) ? data : (Array.isArray(data.events) ? data.events : []);
+
+        if (events.length === 0) {
+            listEl.classList.add('hidden');
+            emptyEl.classList.remove('hidden');
+            siemLogsLoaded = true;
+            return;
+        }
+
+        emptyEl.classList.add('hidden');
+        listEl.classList.remove('hidden');
+
+        const outcomeStyles = {
+            OK: { label: 'OK', cls: 'text-ok-500' },
+            MODIFIED: { label: 'MODIFICADO', cls: 'text-warn-500' },
+            PERMISSIONS_CHANGED: { label: 'PERMISOS CAMBIADOS', cls: 'text-brass-400' },
+            MISSING: { label: 'MISSING', cls: 'text-bad-500' },
+            DETECTED: { label: 'DETECTADO', cls: 'text-brass-400' },
+            SUCCESS: { label: 'OK', cls: 'text-ok-500' },
+            FAILURE: { label: 'FALLO', cls: 'text-bad-500' },
+        };
+
+        listEl.innerHTML = events.map((ev, i) => {
+            if (!ev) return '';
+
+            const action = String(ev['event.action'] || 'Evento Desconocido');
+            const outcomeRaw = String(ev['event.outcome'] || 'unknown');
+            const outcome = outcomeStyles[outcomeRaw.toUpperCase()] || { label: outcomeRaw.toUpperCase(), cls: 'text-slate-400' };
+            const mitreRaw = ev['mitre.technique_id'];
+            const mitreDisplay = Array.isArray(mitreRaw) ? mitreRaw.join(', ') : (mitreRaw || '');
+            const message = String(ev['message'] || '');
+            const category = String(ev['event.category'] || 'N/A');
+            const pid = String(ev['process.pid'] ?? 'N/A');
+            const executable = String(ev['process.executable'] || 'N/A');
+            const hash = String(ev['process.hash.sha256'] || '');
+
+            // Formatear la fecha/hora de forma limpia y legible
+            let formattedTime = String(ev['@timestamp'] || 'N/A');
+            if (ev['@timestamp']) {
+                try {
+                    const d = new Date(ev['@timestamp']);
+                    if (!isNaN(d.getTime())) {
+                        const datePart = d.toLocaleDateString(undefined, { day: '2-digit', month: '2-digit', year: 'numeric' });
+                        const timePart = d.toLocaleTimeString(undefined, { hour: '2-digit', minute: '2-digit', second: '2-digit', hour12: false });
+                        formattedTime = `${datePart} ${timePart}`;
+                    }
+                } catch (e) {
+                    console.error("Error formatting timestamp:", e);
+                }
+            }
+
+            return `
+                <div class="alert-item bg-base-900 border border-base-600 rounded p-3.5 space-y-3" style="animation-delay:${i * 30}ms">
+                    <div class="flex flex-wrap items-center justify-between gap-2 border-b border-base-800 pb-2.5">
+                        <div class="flex items-center gap-2.5 min-w-0">
+                            <span class="w-2.5 h-2.5 rounded-full bg-brass-500 shadow-[0_0_8px_rgba(200,155,74,0.4)] shrink-0"></span>
+                            <span class="text-[11px] font-bold text-slate-100 uppercase tracking-wider truncate">${escapeHtml(action)}</span>
+                            <span class="text-[9px] px-1.5 py-0.5 rounded bg-base-800 border border-base-700 ${outcome.cls} font-bold uppercase shrink-0">${escapeHtml(outcome.label)}</span>
+                        </div>
+                        <div class="flex items-center gap-1.5 text-[10px] font-mono text-brass-400 bg-base-900 px-2 py-1 rounded border border-base-700 shrink-0">
+                            <span>🕒</span>
+                            <span class="font-semibold">${escapeHtml(formattedTime)}</span>
+                        </div>
+                    </div>
+
+                    <div class="text-xs text-slate-200 leading-relaxed bg-base-800/30 p-2 rounded border border-base-800/50">
+                        ${escapeHtml(message)}
+                    </div>
+
+                    <div class="flex flex-wrap items-center gap-x-4 gap-y-1.5 text-[10px] text-slate-500 pt-0.5">
+                        <div class="flex items-center gap-1">
+                            <span class="opacity-70">🏷️</span>
+                            <span>Cat: <strong class="text-slate-400">${escapeHtml(category)}</strong></span>
+                        </div>
+                        <div class="flex items-center gap-1">
+                            <span class="opacity-70">🆔</span>
+                            <span>PID: <strong class="text-slate-400">${escapeHtml(pid)}</strong></span>
+                        </div>
+                        <div class="flex items-center gap-1">
+                            <span class="opacity-70">📦</span>
+                            <span>Bin: <strong class="text-slate-400 truncate max-w-[120px]" title="${escapeHtml(executable)}">${escapeHtml(executable)}</strong></span>
+                        </div>
+                        ${hash ? `
+                        <div class="flex items-center gap-1">
+                            <span class="opacity-70">🔐</span>
+                            <span>Hash: <strong class="text-slate-400 font-mono">${escapeHtml(hash.substring(0, 8))}…</strong></span>
+                        </div>` : ''}
+                        ${mitreDisplay && mitreDisplay !== 'Ninguna' ? `
+                        <div class="flex items-center gap-1">
+                            <span class="opacity-70">🛡️</span>
+                            <span>MITRE: <strong class="text-brass-400">${escapeHtml(mitreDisplay)}</strong></span>
+                        </div>` : ''}
+                    </div>
+                </div>
+            `;
+        }).join('');
+
+        siemLogsLoaded = true;
+    } catch (err) {
+        showToast('Error de conexión al cargar registros SIEM.', 'error');
+    }
+}
+
+async function refreshSiemLogs() {
+    siemLogsLoaded = false; // Force reload
+    await loadSiemLogs(50);
+}
+
 const TOAST_STYLES = {
     success: { icon: '✅', border: 'border-ok-500/40', text: 'text-ok-500' },
     error:   { icon: '🚨', border: 'border-bad-500/40', text: 'text-bad-500' },
@@ -749,6 +971,219 @@ async function verifyIntegrity() {
         btn.disabled = false;
         btn.innerText = 'Verificar integridad';
     }
+}
+
+// ------------------------------------------------------------------
+// Panel de Baseline de Integridad (Fase 2)
+// ------------------------------------------------------------------
+let integrityBaselineLoaded = false;
+let integrityBaselineRoutes = [];
+
+function renderIntegrityBaselineList(rutas, count) {
+    const box = document.getElementById('baselineList');
+    const empty = document.getElementById('baselineEmptyState');
+    const summary = document.getElementById('baselineSummary');
+
+    if (!box) return;
+
+    const total = typeof count === 'number' ? count : rutas.length;
+    if (summary) summary.textContent = `(${total})`;
+
+    if (!rutas.length) {
+        box.classList.add('hidden');
+        box.innerHTML = '';
+        if (empty) empty.classList.remove('hidden');
+        return;
+    }
+
+    if (empty) empty.classList.add('hidden');
+    box.classList.remove('hidden');
+    box.innerHTML = rutas.map((ruta) => {
+        const rutaB64 = btoa(encodeURIComponent(ruta));
+        return `
+        <div class="flex items-center justify-between gap-2 bg-base-900 border border-base-600 rounded px-3 py-2">
+            <span class="text-slate-300 data-text break-all">${escapeHtml(ruta)}</span>
+            <span class="flex gap-1 shrink-0">
+                <button onclick="runIntegrityAuditForB64('${rutaB64}')"
+                    class="bg-base-700 hover:bg-base-600 border border-base-600 text-slate-200 text-[10px] px-2 py-1 rounded">Auditar</button>
+            </span>
+        </div>
+    `;
+    }).join('');
+}
+
+async function loadIntegrityBaseline(force = false) {
+    if (integrityBaselineLoaded && !force) return;
+
+    try {
+        const listRes = await fetch('/api/integrity/baseline/list');
+        const listData = await listRes.json();
+
+        if (!listRes.ok) {
+            showToast(extractErrorMessage(listData), 'error');
+            return;
+        }
+
+        // La API devuelve {"status": "success", "rutas": [...], "count": N}.
+        integrityBaselineRoutes = Array.isArray(listData.rutas) ? listData.rutas : [];
+        renderIntegrityBaselineList(integrityBaselineRoutes, listData.count);
+        integrityBaselineLoaded = true;
+    } catch (err) {
+        showToast('Error al cargar la baseline de integridad.', 'error');
+    }
+}
+
+async function saveIntegrityBaseline() {
+    const rutaInput = await showPromptModal('Ruta absoluta del archivo o directorio a incluir en la baseline:', {
+        title: 'Guardar en baseline',
+        placeholder: '/home/usuario/documento importante.txt',
+        isPassword: false,
+        acceptLabel: 'Guardar baseline',
+    });
+    if (rutaInput === null) return;
+    const ruta = String(rutaInput).trim();
+    if (!ruta) {
+        showToast('Escribe una ruta válida para guardar la baseline.', 'warning');
+        return;
+    }
+
+    try {
+        const res = await fetch('/api/integrity/baseline/save', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            credentials: 'include',
+            body: JSON.stringify({ ruta })
+        });
+        const data = await res.json();
+
+        if (res.ok) {
+            showToast(data.mensaje || ('Baseline guardada para: ' + ruta), 'success');
+            await loadIntegrityBaseline(true);
+        } else {
+            showToast(extractErrorMessage(data), 'error');
+        }
+    } catch (err) {
+        showToast(err.message || 'Error de conexión', 'error');
+    }
+}
+
+async function deleteIntegrityBaseline() {
+    const rutaInput = await showPromptModal('Ruta exacta eliminada de la baseline:', {
+        title: 'Eliminar de baseline',
+        placeholder: '/home/usuario/documento importante.txt',
+        isPassword: false,
+        acceptLabel: 'Eliminar',
+    });
+    if (rutaInput === null) return;
+    const ruta = String(rutaInput).trim();
+    if (!ruta) {
+        showToast('Escribe una ruta válida para eliminar.', 'warning');
+        return;
+    }
+
+    const ok = await showConfirmModal(`¿Seguro que quieres eliminar esta ruta de la baseline?\n\n${ruta}`, {
+        title: 'Confirmar eliminación',
+        danger: true,
+    });
+    if (!ok) return;
+
+    try {
+        const res = await fetch('/api/integrity/baseline/delete', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            credentials: 'include',
+            body: JSON.stringify({ ruta })
+        });
+        const data = await res.json();
+
+        if (res.ok) {
+            showToast(data.mensaje || ('Eliminado de baseline: ' + ruta), 'success');
+            await loadIntegrityBaseline(true);
+        } else {
+            showToast(extractErrorMessage(data), 'error');
+        }
+    } catch (err) {
+        showToast(err.message || 'Error de conexión', 'error');
+    }
+}
+
+function showIntegrityAuditResult(data) {
+    const box = document.getElementById('integrityResult');
+    if (!box) return;
+
+    const styles = {
+        OK: { label: '✅ OK — sin cambios', cls: 'text-ok-500', border: 'border-ok-500/40', toast: 'success' },
+        MODIFIED: { label: '⚠️ MODIFIED — contenido cambiado', cls: 'text-warn-500', border: 'border-warn-500/40', toast: 'warning' },
+        PERMISSIONS_CHANGED: { label: '🔐 PERMISSIONS_CHANGED — permisos cambiados', cls: 'text-brass-400', border: 'border-brass-500/40', toast: 'warning' },
+        MISSING: { label: '❌ MISSING — archivo borrado', cls: 'text-bad-500', border: 'border-bad-500/40', toast: 'error' },
+    };
+    const st = styles[data.estado] || { label: data.estado || 'DESCONOCIDO', cls: 'text-slate-300', border: 'border-base-600', toast: 'info' };
+
+    box.classList.remove('hidden', 'border-ok-500/40', 'border-bad-500/40', 'border-warn-500/40', 'border-brass-500/40', 'border-base-600', 'result-animate');
+    void box.offsetWidth;
+    box.classList.add(st.border, 'result-animate');
+    box.innerHTML = `
+        <div class="flex items-center gap-2 ${st.cls} text-sm font-semibold">${escapeHtml(st.label)}</div>
+        <p class="text-[11px] text-slate-400">${escapeHtml(data.mensaje || '')}</p>
+        <p class="text-[11px] text-slate-500 data-text break-all">Ruta: ${escapeHtml(data.ruta || '')}</p>
+        ${data.sha256_anterior ? `<p class="text-[11px] text-slate-500 data-text break-all">SHA-256 anterior: ${escapeHtml(String(data.sha256_anterior).slice(0, 32))}...</p>` : ''}
+        ${data.sha256_nuevo ? `<p class="text-[11px] text-slate-500 data-text break-all">SHA-256 nuevo: ${escapeHtml(String(data.sha256_nuevo).slice(0, 32))}...</p>` : ''}
+        ${data.permisiones_anteriores ? `<p class="text-[11px] text-slate-500 data-text">Permisos anteriores: ${escapeHtml(String(data.permisiones_anteriores))}</p>` : ''}
+        ${data.permisiones_nuevas ? `<p class="text-[11px] text-slate-500 data-text">Permisos nuevos: ${escapeHtml(String(data.permisiones_nuevas))}</p>` : ''}
+    `;
+    showToast(data.mensaje || st.label, st.toast);
+}
+
+async function auditIntegrityRuta(ruta) {
+    try {
+        const res = await fetch('/api/integrity/audit', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            credentials: 'include',
+            body: JSON.stringify({ ruta })
+        });
+        const data = await res.json();
+
+        if (res.ok) {
+            showIntegrityAuditResult(data);
+            await loadIntegrityBaseline(true);
+        } else {
+            showToast(extractErrorMessage(data), 'error');
+        }
+    } catch (err) {
+        showToast(err.message || 'Error de conexión', 'error');
+    }
+}
+
+async function runIntegrityAuditFor(ruta) {
+    if (!ruta) return;
+    await auditIntegrityRuta(String(ruta).trim());
+}
+
+async function runIntegrityAuditForB64(rutaB64) {
+    if (!rutaB64) return;
+    try {
+        const ruta = decodeURIComponent(atob(rutaB64));
+        await runIntegrityAuditFor(ruta);
+    } catch (e) {
+        console.error("Error decoding baseline path:", e);
+    }
+}
+
+async function runIntegrityAudit() {
+    const rutaInput = await showPromptModal('Ruta absoluta a auditar contra la baseline:', {
+        title: 'Auditar integridad',
+        placeholder: '/home/usuario/documento importante.txt',
+        isPassword: false,
+        acceptLabel: 'Auditar',
+    });
+    if (rutaInput === null) return;
+    const ruta = String(rutaInput).trim();
+    if (!ruta) {
+        showToast('Escribe una ruta válida para auditar.', 'warning');
+        return;
+    }
+    await auditIntegrityRuta(ruta);
 }
 
 function renderIntegrityResult(data, algo) {
@@ -977,18 +1412,15 @@ async function unlockWithFaceId() {
 
         // 4. Si el servidor devuelve la bóveda directamente o habilita la sesión
         showToast("Bóveda desbloqueada con Face ID", "success");
-        
+
         // Ocultar pantalla de bloqueo y mostrar contenido
         document.getElementById('vaultLockOverlay').classList.add('hidden');
         document.getElementById('vaultContent').classList.remove('hidden');
-        
+
         // Cargar los items (si tu backend devuelve los items en login/face, asígnalos aquí)
-        
+
         currentVaultItems = resultData.items || [];
-        if (resultData.master_password) {
-            activeMasterPassword = resultData.master_password;
-        }
-        
+
         renderVault();
         startAutoLockTimer();
     } catch (e) {

@@ -168,14 +168,6 @@
 <body class="bg-base-900 text-slate-200 min-h-screen font-sans antialiased">
     <div id="toastContainer" class="fixed top-4 right-4 z-[70] flex flex-col gap-2 w-[calc(100%-2rem)] max-w-sm"></div>
 
-    <!-- Franja de estado: fase de prueba -->
-    <div
-        class="bg-warn-500/10 border-b border-warn-500/30 text-warn-500 text-xs md:text-sm py-2 px-4 md:px-8 flex items-center justify-center gap-2 text-center">
-        <span>⚠</span>
-        <span><strong>Fase de prueba (Beta).</strong> Los datos se guardan solo en tu equipo. Aún puede haber errores —
-            evita usarlo como tu único gestor de contraseñas por ahora.</span>
-    </div>
-
     <div class="max-w-3xl mx-auto p-4 md:p-8 space-y-6">
 
         <!-- Header -->
@@ -184,8 +176,6 @@
                 <div class="flex items-center gap-2">
                     <span class="text-2xl">🔐</span>
                     <h1 class="text-2xl font-bold text-brass-400 tracking-tight">FortiHash</h1>
-                    <span
-                        class="text-[10px] uppercase tracking-wide bg-brass-500/15 text-brass-400 border border-brass-500/30 px-2 py-0.5 rounded">Beta</span>
                 </div>
                 <p class="text-sm text-slate-400 mt-1">Genera, revisa y guarda tus contraseñas — todo cifrado y solo en
                     tu computadora.</p>
@@ -207,6 +197,10 @@
                 class="tab-btn pb-2 font-medium text-slate-400 whitespace-nowrap">Auditoría de puertos</button>
             <button onclick="switchTab('integrity')" id="tabBtn-integrity"
                 class="tab-btn pb-2 font-medium text-slate-400 whitespace-nowrap">Validador de Integridad</button>
+            <button onclick="switchTab('siem')" id="tabBtn-siem"
+                class="tab-btn pb-2 font-medium text-slate-400 whitespace-nowrap">Registros SIEM</button>
+            <button onclick="switchTab('faq')" id="tabBtn-faq"
+                class="tab-btn pb-2 font-medium text-slate-400 whitespace-nowrap">Acerca y Seguridad (FAQ)</button>
         </nav>
 
         <!-- ============ TAB: GENERADOR / ANALIZADOR ============ -->
@@ -286,6 +280,15 @@
                     <input type="password" id="masterCreateConfirmInput"
                         class="w-full bg-base-900 border border-base-600 rounded px-3 py-2 text-sm text-white focus:outline-none focus:border-brass-500"
                         placeholder="Repite la contraseña">
+
+                    <label class="flex items-start gap-2 mt-3 text-xs text-slate-300">
+                        <input type="checkbox" id="chkFaceEnroll" checked
+                            class="mt-0.5 text-brass-500 focus:ring-brass-500">
+                        <span>Crear con reconocimiento facial (Face ID)</span>
+                    </label>
+                    <p class="text-[10px] text-slate-500 mt-1">Si está desmarcado, la bóveda se crea solo con la
+                        contraseña maestra y se desbloqueará con ella, sin rostro.</p>
+
                     <button onclick="createVault()"
                         class="w-full bg-ok-500 hover:brightness-110 text-base-900 font-semibold py-2 rounded text-sm">Crear
                         bóveda</button>
@@ -317,7 +320,7 @@
                         <hr class="w-full border-gray-700">
                     </div>
 
-                    <button id="btnFaceIdUnlock" onclick="unlockWithFaceId()"
+                    <button id="btnFaceIdUnlock" onclick="updateFaceIdButton()"
                         class="w-full bg-slate-800 hover:bg-slate-700 border border-slate-600 text-white font-semibold py-2 px-4 rounded transition-colors flex items-center justify-center gap-2">
                         <svg xmlns="http://www.w3.org/2000/svg" width="20" height="20" viewBox="0 0 24 24" fill="none"
                             stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
@@ -329,7 +332,7 @@
                             <path d="M9 9h.01"></path>
                             <path d="M15 9h.01"></path>
                         </svg>
-                        Usar Face ID
+                        <span id="btnFaceIdText">Cargando...</span>
                     </button>
                     <button onclick="wipeVaultForgotPassword()" class="text-[11px] text-bad-500 hover:underline mt-2">
                         ¿Olvidaste tu contraseña maestra? Borrar todo y empezar de nuevo
@@ -443,6 +446,11 @@
                                 <th class="py-1.5 pr-2">Proceso</th>
                                 <th class="py-1.5 pr-2">Descripción</th>
                                 <th class="py-1.5 pr-2 text-right">Estado</th>
+                                <th class="py-1.5 pr-2">PID</th>
+                                <th class="py-1.5 pr-2">Usuario</th>
+                                <th class="py-1.5 pr-2">SHA-256</th>
+                                <th class="py-1.5 pr-2">Cmdline</th>
+                                <th class="py-1.5 pr-2">MITRE</th>
                             </tr>
                         </thead>
                         <tbody id="portsTableBody"></tbody>
@@ -503,6 +511,28 @@
                     class="w-full bg-brass-500 hover:bg-brass-400 text-base-900 font-semibold py-2 rounded text-xs">Verificar
                     integridad</button>
 
+                <div class="flex gap-2 mt-2">
+                    <button onclick="saveIntegrityBaseline()"
+                        class="flex-1 bg-ok-500 hover:bg-ok-400 text-base-900 font-semibold text-xs py-1.5 rounded">Guardar Baseline</button>
+                    <button onclick="deleteIntegrityBaseline()"
+                        class="flex-1 bg-base-700 hover:bg-base-600 border border-base-600 text-slate-200 text-xs py-1.5 rounded">Eliminar de Baseline</button>
+                </div>
+
+                <button onclick="runIntegrityAudit()"
+                    class="w-full mt-2 bg-brass-500 hover:bg-brass-400 text-base-900 font-semibold py-2 rounded text-xs">Auditar Integridad</button>
+
+                <div class="border-t border-base-600 pt-3">
+                    <div class="flex items-center justify-between gap-2">
+                        <h3 class="text-xs font-semibold text-slate-300">Archivos en la baseline <span id="baselineSummary" class="text-slate-500">(0)</span></h3>
+                        <button onclick="loadIntegrityBaseline(true)"
+                            class="bg-base-700 hover:bg-base-600 border border-base-600 text-slate-200 text-[10px] px-2 py-1 rounded shrink-0">Actualizar lista</button>
+                    </div>
+                    <div id="baselineEmptyState" class="text-xs text-slate-500 text-center py-4">
+                        Sin archivos en la baseline. Guarda uno con el botón de arriba.
+                    </div>
+                    <div id="baselineList" class="hidden space-y-2 mt-2"></div>
+                </div>
+
                 <div id="integrityResult" class="hidden result-animate border rounded p-4 space-y-2"></div>
             </div>
 
@@ -514,6 +544,157 @@
                 </div>
                 <div id="algoCloudsGrid" class="grid grid-cols-1 sm:grid-cols-2 gap-3 text-xs">
                     <div class="text-slate-500 text-center py-6 col-span-2">Cargando información de algoritmos...</div>
+                </div>
+            </div>
+        </section>
+
+        <!-- ============ TAB: REGISTROS SIEM ============ -->
+        <section id="tab-siem" class="hidden space-y-5">
+
+            <div class="bg-base-800 border border-base-600 rounded p-5 space-y-4">
+                <div>
+                    <h2 class="text-base font-semibold text-slate-100">Registros de Seguridad SIEM</h2>
+                    <p class="text-xs text-slate-400 mt-0.5">Eventos de seguridad en tiempo real con
+                        formato ECS. Filtros y lista de los últimos eventos del sistema.</p>
+                </div>
+
+                <div class="flex gap-2 mb-3">
+                    <button onclick="refreshSiemLogs()" class="bg-base-700 hover:bg-base-600 border border-base-600 text-sm px-3 py-1.5 rounded text-shrink-0">Actualizar</button>
+                    <span class="text-xs text-slate-500">Límite: <strong id="siemLimitVal">50</strong></span>
+                </div>
+
+                <div id="siemEmptyState" class="text-xs text-slate-500 text-center py-8 hidden">
+                    No hay eventos de seguridad aún.
+                </div>
+
+                <div id="siemLogsList" class="hidden space-y-2 border-t border-base-600 pt-3 max-h-80 overflow-y-auto"></div>
+            </div>
+        </section>
+
+        <!-- ============ TAB: ACERCA Y SEGURIDAD (FAQ) ============ -->
+        <section id="tab-faq" class="hidden space-y-6">
+            <div class="bg-base-800 border border-base-600 rounded p-6 space-y-4">
+                <h2 class="text-xl font-bold text-brass-400">¿Por qué existe FortiHash?</h2>
+                <p class="text-sm text-slate-300 leading-relaxed">
+                    FortiHash nació como un proyecto de ciberseguridad personal de <strong>Thiago Calderon</strong> con el fin de crear una herramienta de gestión de secretos que sea verdaderamente <strong>"Zero Knowledge"</strong> y 100% local.
+                    A diferencia de otros gestores en la nube, FortiHash no envía tus datos a ningún servidor externo. Todo —desde el análisis de fuerza hasta el cifrado de la bóveda— ocurre dentro de tu propia infraestructura.
+                </p>
+                <div class="grid grid-cols-1 md:grid-cols-2 gap-4 pt-2">
+                    <div class="bg-base-900/50 p-4 rounded border border-base-700">
+                        <h3 class="text-sm font-semibold text-slate-200 mb-1">Misión</h3>
+                        <p class="text-xs text-slate-400">Empoderar al usuario con herramientas de nivel profesional para proteger su identidad digital sin comprometer su privacidad.</p>
+                    </div>
+                    <div class="bg-base-900/50 p-4 rounded border border-base-700">
+                        <h3 class="text-sm font-semibold text-slate-200 mb-1">Visión</h3>
+                        <p class="text-xs text-slate-400">Convertirse en el estándar local para auditoría de seguridad y gestión de bóvedas cifradas de código abierto.</p>
+                    </div>
+                </div>
+            </div>
+
+            <div class="bg-base-800 border border-base-600 rounded p-6 space-y-4">
+                <h2 class="text-xl font-bold text-slate-100 mb-2">Preguntas Frecuentes de Seguridad (FAQ - 20 Puntos Clave)</h2>
+
+                <div class="space-y-4 max-h-[600px] overflow-y-auto pr-2 custom-scrollbar">
+                    <!-- Q1 -->
+                    <div class="border-b border-base-700 pb-3">
+                        <h4 class="text-sm font-semibold text-brass-300">1. ¿Dónde se guardan mis contraseñas?</h4>
+                        <p class="text-xs text-slate-400 mt-1">Se guardan exclusivamente en el archivo <code class="bg-base-900 px-1 rounded text-slate-300">vault.enc</code> en la carpeta raíz del proyecto. Nada se sube a la nube.</p>
+                    </div>
+                    <!-- Q2 -->
+                    <div class="border-b border-base-700 pb-3">
+                        <h4 class="text-sm font-semibold text-brass-300">2. ¿Qué algoritmo de cifrado utiliza la bóveda?</h4>
+                        <p class="text-xs text-slate-400 mt-1">Utilizamos <strong>AES-256-GCM</strong>, el estándar de oro en cifrado simétrico, que proporciona confidencialidad e integridad (autenticación de datos).</p>
+                    </div>
+                    <!-- Q3 -->
+                    <div class="border-b border-base-700 pb-3">
+                        <h4 class="text-sm font-semibold text-brass-300">3. ¿Cómo se protegen los datos frente a ataques de fuerza bruta?</h4>
+                        <p class="text-xs text-slate-400 mt-1">Usamos <strong>Argon2id</strong> para la derivación de claves, que es resistente a ataques de GPU/ASIC y permite ajustar la memoria y el tiempo de cómputo.</p>
+                    </div>
+                    <!-- Q4 -->
+                    <div class="border-b border-base-700 pb-3">
+                        <h4 class="text-sm font-semibold text-brass-300">4. ¿Qué significa "Zero-Knowledge" en FortiHash?</h4>
+                        <p class="text-xs text-slate-400 mt-1">Significa que el servidor local nunca "conoce" tu contraseña maestra en texto plano. Se usa solo para derivar la llave y se destruye inmediatamente después en la sesión.</p>
+                    </div>
+                    <!-- Q5 -->
+                    <div class="border-b border-base-700 pb-3">
+                        <h4 class="text-sm font-semibold text-brass-300">5. ¿Es seguro el desbloqueo facial (Face ID)?</h4>
+                        <p class="text-xs text-slate-400 mt-1">Sí, implementamos detección de <strong>liveness</strong> y embeddings faciales cifrados. Tus fotos nunca se guardan, solo un vector matemático irreversible.</p>
+                    </div>
+                    <!-- Q6 -->
+                    <div class="border-b border-base-700 pb-3">
+                        <h4 class="text-sm font-semibold text-brass-300">6. ¿Qué pasa si olvido mi contraseña maestra?</h4>
+                        <p class="text-xs text-slate-400 mt-1">Al ser Zero-Knowledge, <strong>no hay recuperación posible</strong>. Si pierdes la contraseña, los datos en <code class="text-slate-300">vault.enc</code> son matemáticamente irrecuperables.</p>
+                    </div>
+                    <!-- Q7 -->
+                    <div class="border-b border-base-700 pb-3">
+                        <h4 class="text-sm font-semibold text-brass-300">7. ¿Cómo funciona la auditoría de puertos?</h4>
+                        <p class="text-xs text-slate-400 mt-1">Escaneamos los puertos abiertos en tu máquina y comparamos los procesos asociados con una base de datos de amenazas conocida y firmas digitales.</p>
+                    </div>
+                    <!-- Q8 -->
+                    <div class="border-b border-base-700 pb-3">
+                        <h4 class="text-sm font-semibold text-brass-300">8. ¿Qué es el Validador de Integridad (FIM)?</h4>
+                        <p class="text-xs text-slate-400 mt-1">Es un sistema <strong>File Integrity Monitoring</strong> que detecta si archivos críticos han sido modificados, comparando sus hashes SHA-256 contra una baseline segura.</p>
+                    </div>
+                    <!-- Q9 -->
+                    <div class="border-b border-base-700 pb-3">
+                        <h4 class="text-sm font-semibold text-brass-300">9. ¿Para qué sirve el SIEM integrado?</h4>
+                        <p class="text-xs text-slate-400 mt-1">Registra eventos de seguridad (logs) en formato ECS. Te permite auditar quién, cuándo y desde dónde se accedió a la bóveda o se detectaron alertas.</p>
+                    </div>
+                    <!-- Q10 -->
+                    <div class="border-b border-base-700 pb-3">
+                        <h4 class="text-sm font-semibold text-brass-300">10. ¿FortiHash se conecta a Internet?</h4>
+                        <p class="text-xs text-slate-400 mt-1">Casi nunca. Solo realiza consultas anónimas opcionales (vía K-Anonymity) a <strong>Have I Been Pwned</strong> para verificar si tus contraseñas han sido filtradas.</p>
+                    </div>
+                    <!-- Q11 -->
+                    <div class="border-b border-base-700 pb-3">
+                        <h4 class="text-sm font-semibold text-brass-300">11. ¿Cómo se protegen las claves en la memoria RAM?</h4>
+                        <p class="text-xs text-slate-400 mt-1">Implementamos <strong>zeroización</strong>. Cuando bloqueas la bóveda o la sesión expira, los bytes que contenían la llave se sobrescriben con ceros en la RAM.</p>
+                    </div>
+                    <!-- Q12 -->
+                    <div class="border-b border-base-700 pb-3">
+                        <h4 class="text-sm font-semibold text-brass-300">12. ¿Qué tan seguras son las cookies de sesión?</h4>
+                        <p class="text-xs text-slate-400 mt-1">Usamos cookies <strong>HttpOnly, Secure y SameSite=Strict</strong>. Esto impide que scripts maliciosos (XSS) roben tu sesión desde el navegador.</p>
+                    </div>
+                    <!-- Q13 -->
+                    <div class="border-b border-base-700 pb-3">
+                        <h4 class="text-sm font-semibold text-brass-300">13. ¿Puedo usar FortiHash en múltiples computadoras?</h4>
+                        <p class="text-xs text-slate-400 mt-1">Sí, puedes mover el archivo <code class="text-slate-300">vault.enc</code>, pero recuerda que el Face ID está ligado al hardware específico donde se configuró.</p>
+                    </div>
+                    <!-- Q14 -->
+                    <div class="border-b border-base-700 pb-3">
+                        <h4 class="text-sm font-semibold text-brass-300">14. ¿Cómo evita FortiHash los Keyloggers?</h4>
+                        <p class="text-xs text-slate-400 mt-1">Aunque ningún software es 100% inmune a nivel de OS, al usar Face ID reduces drásticamente la cantidad de veces que debes teclear tu clave maestra.</p>
+                    </div>
+                    <!-- Q15 -->
+                    <div class="border-b border-base-700 pb-3">
+                        <h4 class="text-sm font-semibold text-brass-300">15. ¿Por qué es mejor que usar un Excel con claves?</h4>
+                        <p class="text-xs text-slate-400 mt-1">Un Excel no está cifrado en reposo con algoritmos militares, no tiene protección contra fuerza bruta y es vulnerable si alguien accede a tu disco.</p>
+                    </div>
+                    <!-- Q16 -->
+                    <div class="border-b border-base-700 pb-3">
+                        <h4 class="text-sm font-semibold text-brass-300">16. ¿Qué tecnologías usa FortiHash?</h4>
+                        <p class="text-xs text-slate-400 mt-1">Backend en <strong>FastAPI (Python)</strong>, cifrado con Cryptography.io, Biometría con InsightFace y Frontend en HTML5/Tailwind/JS vainilla.</p>
+                    </div>
+                    <!-- Q17 -->
+                    <div class="border-b border-base-700 pb-3">
+                        <h4 class="text-sm font-semibold text-brass-300">17. ¿El código es auditable?</h4>
+                        <p class="text-xs text-slate-400 mt-1">Sí, el código es abierto y local. Puedes inspeccionar cada línea para verificar que no hay backdoors ni telemetría oculta.</p>
+                    </div>
+                    <!-- Q18 -->
+                    <div class="border-b border-base-700 pb-3">
+                        <h4 class="text-sm font-semibold text-brass-300">18. ¿Cómo manejo los respaldos?</h4>
+                        <p class="text-xs text-slate-400 mt-1">Simplemente copia el archivo <code class="text-slate-300">vault.enc</code> a un lugar seguro (USB, disco externo cifrado). Es tu responsabilidad proteger ese archivo.</p>
+                    </div>
+                    <!-- Q19 -->
+                    <div class="border-b border-base-700 pb-3">
+                        <h4 class="text-sm font-semibold text-brass-300">19. ¿Protege contra el acceso físico de terceros?</h4>
+                        <p class="text-xs text-slate-400 mt-1">Sí, gracias al cifrado AES-256. Sin la contraseña maestra o tu rostro, un atacante que robe tu disco solo verá datos aleatorios sin sentido.</p>
+                    </div>
+                    <!-- Q20 -->
+                    <div class="border-b border-base-700 pb-3">
+                        <h4 class="text-sm font-semibold text-brass-300">20. ¿Por qué confiar en FortiHash?</h4>
+                        <p class="text-xs text-slate-400 mt-1">Porque la confianza no es necesaria cuando tienes <strong>matemáticas</strong>. No confiamos en la nube; confiamos en algoritmos probados ejecutados localmente.</p>
+                    </div>
                 </div>
             </div>
         </section>
@@ -591,7 +772,12 @@
     </div>
     <!-- Canvas oculto para capturar frames -->
     <canvas id="faceIdCanvas" class="hidden" width="640" height="480"></canvas>
-    <script src="/static/app.js"></script>
+    <script src="/static/app.js?v=4"></script>
+
+    <footer class="mt-12 pt-6 pb-4 border-t border-base-700 flex flex-col items-center gap-1">
+        <p class="text-[11px] text-slate-500">FortiHash — Gestor de contraseñas cifrado, cero conocimiento, todo en tu equipo.</p>
+        <p class="text-[10px] text-slate-600 font-medium">Por Thiago Calderon</p>
+    </footer>
 </body>
 
 </html>

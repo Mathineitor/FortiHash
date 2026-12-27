@@ -1,17 +1,14 @@
 """
-KDF para biometría — extensión que REUTILIZA tu `app.FortiHash.derive_key`.
+KDF para biometría — extensión que REUTILIZA `app.FortiHash.derive_key`.
 
-NO duplica lógica: importa tu `derive_key` y `SALT_SIZE` y le añade
-separación de dominios con HKDF + pepper del sistema.
-
-Por qué NO reemplazar tu FortiHash.py:
-  - Tu vault actual usa Fernet (AES-128-CBC + HMAC). Funciona.
-  - Migrar todo a AES-256-GCM rompería la compatibilidad de vault.enc.
-  - Este módulo SOLO añade una segunda capa para datos biométricos,
-    que viven en `biometric_vault.enc` (archivo separado).
+Tras la migración de Fase 1, `app/FortiHash.py` usa AES-256-GCM y su
+`derive_key` devuelve los 32 bytes crudos de PBKDF2-HMAC-SHA256.
+Antes Fernet exigía la clave en Base64 y este módulo la decodificaba;
+el resultado era exactamente el mismo PBKDF2, así que las claves
+biométricas derivadas (mismo password + mismo salt) no cambian.
 
 Capas:
-  master_password  ─PBKDF2 (reusando tu derive_key)──►  master_key (32B)
+  master_password  ─PBKDF2 (reusando derive_key)──►  master_key (32B)
   master_key + pepper + session_salt  ─HKDF-SHA256──►  embedding_key (32B)
   embedding_key  ─AES-256-GCM──►  biometric_vault.enc
 """
@@ -59,12 +56,12 @@ def derive_biometric_master_key(master_password: str, salt: bytes) -> bytes:
     """
     Deriva una clave específica para biometría a partir de la contraseña maestra.
 
-    Usa TU `derive_key` (PBKDF2-HMAC-SHA256 600k iter) — mismo costo,
+    Usa `derive_key` (PBKDF2-HMAC-SHA256 600k iter) — mismo costo,
     mismo algoritmo. Solo cambia el "domain separation" via salt distinto.
+    `derive_key` ya devuelve los 32 bytes crudos (formato AES-GCM);
+    NO decodificar Base64: eso era solo un artefacto de Fernet.
     """
-    import base64
-    raw = base64.urlsafe_b64decode(derive_key(master_password, salt))
-    return raw
+    return derive_key(master_password, salt)
 
 
 def derive_embedding_key(

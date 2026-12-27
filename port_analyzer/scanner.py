@@ -1,41 +1,227 @@
 """
-Scanner principal de puertos - Lee /proc/net directamente para evitar
-el bug de psutil que confunde sockets de cliente con servidores.
+Mini-EDR / Threat Hunter para FortiHash.
+Escanea puertos escuchando y extrae metadatos reales desde /proc/<pid>/,
+ademas de detectar patrones sospechosos en la linea de comandos.
 """
 
 import sys
-import socket
+import os
+import re
+import hashlib
+import socket  # restored for _decode_hex_addr IPv6 support
+import json
 import psutil
 from typing import Dict, List, Optional
 from pathlib import Path
 
 from .known_ports import KNOWN_PORTS, CATEGORY_LABELS, RISK_LABELS
 from .heuristics import evaluate_port
+from app.security_events import log_port_alert
 
 
 def _get_process_info(pid):
-    """Obtiene info del proceso."""
+    """Obtiene info del proceso usando /proc/<pid>/ directo para hashes SHA-256 reales."""
     if pid is None or pid == 0 or pid < 0:
-        return {"name": "Kernel/Sistema", "path": "", "username": ""}
+        return {"name": "Kernel/Sistema (requiere root)", "path": "", "username": "", "sha256": "", "cmdline": ""}
 
     try:
-        proc = psutil.Process(pid)
-        name = proc.name()
+        # Leer desde /proc/<pid>/ directamente para obtener datos reales
+        exe_path = ""
+        cmdline = ""
+        sha256 = ""
+        username = ""
+
+        # Ruta ejecutable
+        exe_link = f"/proc/{pid}/exe"
+        if os.path.exists(exe_link):
+            try:
+                exe_path = os.readlink(exe_link)
+            except Exception:
+                exe_path = ""
+
+        # Línea de comandos
+        cmdline_path = f"/proc/{pid}/cmdline"
+        if os.path.exists(cmdline_path):
+            try:
+                with open(cmdline_path, "r", errors="replace") as f:
+                    cmdline = f.read().replace("\0", " ").strip()
+            except Exception:
+                cmdline = ""
+
+        # Hash SHA-256 del binario
+        if exe_path and os.path.isfile(exe_path):
+            try:
+                sha256 = _file_sha256(exe_path)
+            except Exception:
+                sha256 = ""
+
+        # Usuario propietario
         try:
-            path = proc.exe()
-        except (psutil.AccessDenied, psutil.NoSuchProcess):
-            path = ""
-        try:
-            username = proc.username()
-        except (psutil.AccessDenied, psutil.NoSuchProcess):
+            with open(f"/proc/{pid}/status", "r", errors="replace") as f:
+                for line in f:
+                    if line.startswith("Uid:"):
+                        # Tomar el primer UID (usuario efectivo)
+                        uid_part = line.split()[1]
+                        # Leer nombre de usuario desde /proc/<pid>/status
+                        username = _uid_to_username(int(uid_part))
+                        break
+        except Exception:
             username = ""
-        return {"name": name, "path": path, "username": username}
-    except psutil.NoSuchProcess:
-        return {"name": "Proceso terminado", "path": "", "username": ""}
-    except psutil.AccessDenied:
-        return {"name": "Oculto (Faltan permisos de SO)", "path": "", "username": ""}
+
+        # Intentar nombre del proceso desde psutil como fallback
+        name = ""
+        try:
+            import psutil as _psutil
+            p = _psutil.Process(pid)
+            name = p.name()
+        except Exception:
+            pass
+
+        # Si no hay nombre, deducirlo de cmdline o exe
+        if not name:
+            name = os.path.basename(exe_path) if exe_path else "Desconocido"
+
+        return {"name": name, "path": exe_path, "username": username, "sha256": sha256, "cmdline": cmdline}
+
     except Exception:
-        return {"name": "Desconocido", "path": "", "username": ""}
+        return {"name": "Desconocido", "path": "", "username": "", "sha256": "", "cmdline": ""}
+
+
+def _uid_to_username(uid):
+    """Convierte UID a nombre de usuario leyendo /proc/1/status o usando pwd."""
+    try:
+        # Leer desde /proc/1/status para tener el mapeo UID->nombre
+        # O intentar usar pwd module
+        import pwd as _pwd
+        return _pwd.getpwuid(uid).pw_name
+    except Exception:
+        return f"uid-{uid}"
+
+
+def _file_sha256(filepath):
+    """Calcula hash SHA-256 de un archivo."""
+    sha256 = hashlib.sha256()
+    with open(filepath, "rb") as f:
+        for chunk in iter(lambda: f.read(8192), b""):
+            sha256.update(chunk)
+    return sha256.hexdigest()
+
+
+def _detect_suspicious_cmdline(cmdline: str) -> Dict:
+    """
+    Detecta patrones sospechosos en la línea de comandos.
+    Retorna {is_suspicious, severity, mitre_techniques, recommendation}.
+    """
+    reasons = []
+    severity = "LOW"
+    mitre_techniques = []
+
+    if not cmdline:
+        return {"is_suspicious": False, "severity": "LOW", "mitre_techniques": [], "recommendation": ""}
+
+    cmdline_lower = cmdline.lower()
+
+    # PATTERNS - reverse shells y conexiones sospechosas
+    reverse_shell_patterns = [
+        (r'bash\s+-i', 'T1059.001', 'Reverse shell bash interactiva', 'CRITICAL'),
+        (r'nc\s+.*-e', 'T1048.003', 'Netcat reverse shell', 'CRITICAL'),
+        (r'nc\s+-l', 'T1048.003', 'Netcat listen mode (potencial scanner)', 'HIGH'),
+        (r'python\s+-c', 'T1059', 'Python command execution', 'HIGH'),
+        (r'python\.py', 'T1059', 'Python script execution', 'HIGH'),
+        (r'curl\s+.*\|\s*sh', 'T1059.001', 'Curl pipe to shell', 'CRITICAL'),
+        (r'wget\s+.*\|\s*sh', 'T1059.001', 'Wget pipe to shell', 'CRITICAL'),
+        (r'/bin/bash.*-c', 'T1059', 'Bash -c execution', 'HIGH'),
+    ]
+
+    for pattern, mitre_id, description, level in reverse_shell_patterns:
+        if re.search(pattern, cmdline_lower):
+            reasons.append(description)
+            mitre_techniques.append(mitre_id)
+            if level == 'CRITICAL':
+                severity = 'CRITICAL'
+            elif severity != 'CRITICAL':
+                severity = 'HIGH'
+
+    # PATTERNS - ejecución desde rutas temporales
+    temp_paths = ['/tmp/', '/dev/shm/', '/var/tmp/']
+    for temp_path in temp_paths:
+        if temp_path in cmdline_lower:
+            reasons.append(f'Ejecución desde ruta temporal {temp_path}')
+            mitre_techniques.append('T1036')  # Account Discovery / Legacy Microsoft
+            if severity not in ('CRITICAL', 'HIGH'):
+                severity = 'HIGH'
+
+    # PATTERNS - base64 decode encodings (potenciales payloads ofuscados)
+    if re.search(r'base64\s+-d', cmdline_lower):
+        reasons.append('Decodificación base64 en línea de comandos (payload ofuscado)')
+        mitre_techniques.append('T1059.001')
+        if severity != 'CRITICAL':
+            severity = 'HIGH'
+
+    # PATTERNS - suspicious network tools
+    suspicious_tools = [
+        (r'nc\s+', 'T1048', 'Netcat usage'),
+        (r'socat', 'T1048', 'Socat usage'),
+        (r'rev', 'T1048', 'Reverse tunnel'),
+    ]
+
+    for pattern, mitre_id, description in suspicious_tools:
+        if re.search(pattern, cmdline_lower):
+            if description not in reasons:
+                reasons.append(description)
+                mitre_techniques.append(mitre_id)
+
+    # Determinar recomendación accionable
+    recommendation = _get_remediation_recommendation(severity, mitre_techniques, reasons)
+
+    return {
+        "is_suspicious": len(reasons) > 0,
+        "severity": severity,
+        "mitre_techniques": list(set(mitre_techniques)),
+        "reasons": reasons,
+        "recommendation": recommendation,
+    }
+
+
+def _get_remediation_recommendation(severity, mitre_techniques, reasons):
+    """Genera una recomendación accionable para analistas SOC."""
+    rec = f"Se detectaron {len(reasons)} indicador(es) sospechoso(s)"
+
+    if severity == 'CRITICAL':
+        rec += ": acción inmediata recomendada"
+        if any('T1048' in m or 'T1059.001' in m for m in mitre_techniques):
+            rec += " - Aislar el host inmediatamente y forensic del proceso"
+        if any('T1059' in m for m in mitre_techniques):
+            rec += " - Revisar comandos ejecutados por el usuario"
+    elif severity == 'HIGH':
+        rec += ": investigar inmediatamente"
+        rec += " - Verificar legitimacy del proceso"
+    elif severity == 'MEDIUM':
+        rec += ": revisar en próxima ronda de auditoría"
+    else:
+        rec += ": registro para análisis histórico"
+
+    if mitre_techniques:
+        rec += f" (Técnicas MITRE: {', '.join(set(mitre_techniques))})"
+
+    return rec
+
+
+def _map_to_mitre(technique_ids: List[str]) -> str:
+    """Formatea IDs de MITRE para display."""
+    if not technique_ids:
+        return "Ninguna"
+    formatted = []
+    for tid in technique_ids:
+        # Mapeo simple a nombres leggibles
+        name_map = {
+            'T1059': 'Ej ejecución de comandos',
+            'T1048': 'Exfiltración de datos',
+            'T1036': 'Account Discovery',
+            'T1059.001': 'Command Shell',
+        }
+        formatted.append(name_map.get(tid, tid))
+    return ', '.join(set(formatted))
 
 
 def _decode_hex_addr(addr_hex):
@@ -162,6 +348,8 @@ def _is_client_app(pid):
 def scan_listening_ports(include_review=True):
     """
     Escanea servidores reales leyendo /proc/net directamente.
+    Integra Mini-EDR: extrae metadatos reales desde /proc/<pid>/ y
+    detecta patrones sospechosos en la línea de comandos.
     """
     listening = []
     debug_total = 0
@@ -196,7 +384,7 @@ def scan_listening_ports(include_review=True):
 
     debug_total = len(listening)
 
-    # Construir reporte con filtrado de apps cliente
+    # Construir reporte con filtrado de apps cliente y Mini-EDR analysis
     ports_report = []
     alerts = []
     stats = {"known": 0, "unknown": 0, "critical": 0, "suspicious": 0, "legit": 0}
@@ -218,6 +406,16 @@ def scan_listening_ports(include_review=True):
         proc_info = _get_process_info(pid)
         process_name = proc_info["name"]
         process_path = proc_info["path"]
+        sha256 = proc_info.get("sha256", "")
+        cmdline = proc_info.get("cmdline", "")
+        username = proc_info.get("username", "")
+
+        # Detección de patrones sospechosos en cmdline (Mini-EDR)
+        suspicious_analysis = _detect_suspicious_cmdline(cmdline)
+        suspiciousness = suspicious_analysis["is_suspicious"]
+        severity = suspicious_analysis["severity"]
+        mitre_techniques = suspicious_analysis.get("mitre_techniques", [])
+        scan_reasons = suspicious_analysis.get("reasons", [])
 
         # Dedupe
         dedupe_key = (port, proto, process_name)
@@ -234,6 +432,9 @@ def scan_listening_ports(include_review=True):
         score = eval_result["score"]
         reasons = eval_result["reasons"]
 
+        # Combinar razones del scanner con las del Mini-EDR
+        all_reasons = reasons + scan_reasons
+
         if is_known:
             stats["known"] += 1
         else:
@@ -246,26 +447,36 @@ def scan_listening_ports(include_review=True):
         else:
             stats["legit"] += 1
 
-        if verdict == "critical":
-            alerts.append({
-                "level": "critical",
-                "port": port,
-                "process": process_name,
-                "score": score,
-                "reasons": reasons,
-                "summary": f"🚨 CRÍTICO: Puerto {port} ({port_info.get('desc', 'Desconocido')}) "
-                           f"ejecutado por {process_name}. {reasons[0] if reasons else ''}"
-            })
-        elif verdict == "suspicious":
-            alerts.append({
-                "level": "warning",
-                "port": port,
-                "process": process_name,
-                "score": score,
-                "reasons": reasons,
-                "summary": f"⚠️ REVISIÓN: Puerto {port} requiere inspección. "
-                           f"Proceso: {process_name}. Score: {score}/100."
-            })
+        # Determinar verdict final considerando ambos análisis
+        # Si el Mini-EDR detecta CRITICAL, sobrescribe
+        final_verdict = verdict
+        if severity == "CRITICAL":
+            final_verdict = "critical"
+        elif severity == "HIGH" and verdict not in ("critical",):
+            final_verdict = "suspicious"
+        elif severity == "MEDIUM" and verdict == "legit":
+            final_verdict = "suspicious"
+
+        # Log to SIEM for HIGH/CRITICAL detections
+        if severity in ("HIGH", "CRITICAL"):
+            try:
+                log_port_alert(
+                    request=None,
+                    port=port,
+                    process_name=process_name,
+                    pid=pid,
+                    sha256=sha256,
+                    username=username,
+                    mitre_techniques=mitre_techniques,
+                    severity=severity,
+                    reasons=all_reasons,
+                    summary=f"{'🚨 CRÍTICO' if severity == 'CRITICAL' else '⚠️ ALERTA'}: Puerto {port} ({port_info.get('desc', 'Desconocido')}) "
+                           f"ejecutado por {process_name} (PID: {pid}). "
+                           f"Técnicas MITRE: {', '.join(set(mitre_techniques))}. "
+                           f"{all_reasons[0] if all_reasons else ''}"
+                )
+            except Exception:
+                pass  # Best-effort: never crash the scanner
 
         ports_report.append({
             "port": port,
@@ -278,10 +489,14 @@ def scan_listening_ports(include_review=True):
             "description": port_info.get("desc", "Puerto no registrado en la base de datos"),
             "category": CATEGORY_LABELS.get(port_info.get("cat", "other"), "❓ Desconocido"),
             "risk_level": RISK_LABELS.get(port_info.get("risk", "review"), ("⚠️ Revisar", "amber"))[0],
-            "verdict": verdict,
+            "verdict": final_verdict,
             "score": score,
-            "reasons": reasons,
-            "needs_review": eval_result["needs_review"],
+            "reasons": all_reasons,
+            "mitre_techniques": mitre_techniques,
+            "sha256": sha256,
+            "username": username,
+            "cmdline": cmdline,
+            "needs_review": eval_result["needs_review"] or suspiciousness,
         })
 
     ports_report.sort(key=lambda x: (-x["score"], x["port"]))

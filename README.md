@@ -1,58 +1,68 @@
-# 🔐 FortiHash
+# 🛡️ FortiHash v2.0 - Security Operations Center (SOC) Documentation
 
-Un gestor de contraseñas y sistema de autenticación biométrica que corre 100% en local. Todo el procesamiento y cifrado se hace en tu máquina (localhost). Tus credenciales y datos faciales nunca tocan internet.
+FortiHash es una bóveda de contraseñas de alta seguridad con arquitectura **Zero-Knowledge**, diseñada para entornos que requieren auditoría constante y detección activa de amenazas (**Mini-EDR**).
 
-## ¿Qué incluye?
+## 🚀 Arquitectura de Seguridad (Mermaid)
 
-* **Bóveda de contraseñas:** Cifrada con AES-256 (Fernet) y claves derivadas por PBKDF2HMAC. Incluye generador de claves y revisa filtraciones en *Have I Been Pwned* usando k-Anonymity (solo manda 5 caracteres del hash).
-* **Face ID Local:** Usa InsightFace para reconocimiento facial. Tiene liveness detection (parpadeos, movimiento de cabeza, análisis de textura) para evitar que te engañen con una foto. Los datos biométricos se guardan en una bóveda separada cifrada con AES-256-GCM.
-* **Auditoría del sistema:** Escanea puertos en escucha real (leyendo `/proc/net` o usando `psutil`) y alerta sobre procesos sospechosos o ejecutables raros en carpetas temporales.
-* **Validador de archivos:** Calcula hashes (MD5, SHA-256, etc.) directo en el navegador para comprobar la integridad de tus descargas.
+```mermaid
+graph TD
+    A[Usuario/Navegador] -- HTTPS/HttpOnly --> B[FastAPI Backend]
+    B -- Middleware --> C{Capas de Seguridad}
+    C -- 1 --> D[Localhost Pinning]
+    C -- 2 --> E[CSRF/Security Headers]
+    C -- 3 --> F[Zero-Knowledge Session]
+    B -- Mini-EDR --> G[Scan /proc/pid]
+    G -- Detect --> H[MITRE ATT&CK Mapping]
+    B -- FIM --> I[File Integrity Monitor]
+    B -- Logs --> J[ECS/JSONL SIEM Telemetry]
+    B -- Crypto --> K[AES-256-GCM v2 FH02]
+```
 
-## Stack técnico
+## 🔒 Threat Model (Resumen)
 
-* **Backend:** Python, FastAPI, Uvicorn
-* **Criptografía:** Cryptography (Fernet, AES-GCM, HKDF)
-* **Biometría & IA:** InsightFace, OpenCV, NumPy
-* **Frontend:** Vanilla JS, HTML, Tailwind CSS
+| Amenaza | Mitigación FortiHash | Severidad |
+| :--- | :--- | :--- |
+| **Fuerza Bruta** | Bloqueo exponencial (Lockout) de 30s-120s tras fallos consecutivos. | Alta |
+| **Exfiltración de RAM** | Zeroización de `bytearray` del material criptográfico tras cierre de sesión. | Crítica |
+| **Tampering de Bóveda** | Integridad AES-256-GCM con Magic Bytes `FH02`. Fallo total en descifrado si se altera 1 bit. | Crítica |
+| **Reverse Shells** | Mini-EDR con escaneo de `/proc` y detección de patrones `bash -i`, `nc -e`. | Alta |
+| **Inyección de Código** | Middleware de Seguridad con CSP estricto y X-Frame-Options DENY. | Media |
 
-## Instalación y uso
+## 📊 Telemetría SIEM (ECS/JSONL)
 
-1. **Clona el repositorio:**
+Todos los eventos de seguridad se registran en `logs/security_events.jsonl` bajo el estándar **Elastic Common Schema (ECS)**.
+
+**Ejemplo de evento (FIM):**
+```json
+{
+  "@timestamp": "2026-12-16T10:00:00Z",
+  "event": { "category": "file", "type": "change", "outcome": "success" },
+  "file": { "path": "/path/to/vault.enc", "hash": "sha256:..." },
+  "message": "FIM detection: MODIFIED"
+}
+```
+
+## 🚨 Incident Response Playbook (Detección de Mini-EDR)
+
+En caso de alerta por **Reverse Shell (T1059.001)**:
+1. **Contención:** El sistema registra el PID y el usuario. El analista debe ejecutar `kill -9 <PID>`.
+2. **Erradicación:** Identificar el binario en la ruta detectada (ej. `/tmp/payload`) y eliminarlo.
+3. **Recuperación:** Validar la integridad de los archivos del sistema usando el endpoint `/api/integrity/audit`.
+4. **Lecciones Aprendidas:** Revisar el log de telemetría para trazar el `Origin` de la conexión sospechosa.
+
+## 🛠️ Verificación de Seguridad
+
+Para ejecutar la suite completa de pruebas de seguridad:
 ```bash
-git clone https://github.com/TU_USUARIO/FortiHash.git
-cd FortiHash
-Crea y activa un entorno virtual (muy recomendado para aislar las librerías de IA):
+pytest tests/test_phase3.py -v
+```
 
-En Linux / macOS:
+Para auditoría de código estática:
+```bash
+bandit -r . -ll
+pip-audit
+```
 
-Bash
-python3 -m venv venv
-source venv/bin/activate
-En Windows:
-
-PowerShell
-python -m venv venv
-.\venv\Scripts\activate
-Instala las dependencias:
-
-Bash
-pip install -r requirements.txt
-Levanta el servidor:
-
-Bash
-./run.sh
-(Si usas Windows , linux o mac , prefieres hacerlo a mano, corre: uvicorn app.main:app --host 127.0.0.1 --port 8000 --reload)
-
-Estructura principal
-Plaintext
-FortiHash/
-├── app/
-│   ├── FortiHash.py          # Core criptográfico
-│   ├── main.py               # API y middlewares (anti-CSRF, Localhost-only)
-│   └── static/               # Frontend
-├── biometric_auth/           # Lógica de Face ID y bóveda biométrica separada
-├── integrity_validator/      # Módulo de validación de hashes
-├── port_analyzer/            # Escaneo de red y heurística de procesos
-└── run.sh                    # Script de arranque
-Nota: Este es un proyecto estrictamente local. Si olvidas tu contraseña maestra, no hay backend en la nube ni correo de recuperación. Tendrás que borrar la bóveda y empezar de cero.
+---
+**Desarrollado por:** Thiago Calderon
+**Versión:** 2.0.0 (Fase 3 Completa)

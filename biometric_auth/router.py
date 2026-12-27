@@ -23,6 +23,10 @@ from typing import Annotated
 import cv2
 import numpy as np
 from fastapi import Header, HTTPException, Request
+from app.security_events import (
+    log_liveness_failure, log_authentication_event, log_rate_limit_block,
+    log_hibp_breach_check, log_fim_change,
+)
 from pydantic import BaseModel, Field, ConfigDict
 
 from biometric_auth.engine import BiometricEngine
@@ -40,14 +44,14 @@ from biometric_auth.vault import (
     StoredEmbedding,
     get_embedding_key,
     set_embedding_key,
-    get_active_master_password,
-    set_active_master_password,
     clear_biometrics_session,
     _PASSWORD_VERIFIER_PATH,
     _save_password_verifier,
     _load_password_verifier,
     _compute_verifier,
 )
+from app.vault_session import VaultSession, VaultSessionStore, get_vault_session_store
+import secrets
 
 logger = logging.getLogger("FortiHashAudit")
 
@@ -178,11 +182,24 @@ def register_biometric_routes(app) -> None:
                 embeddings.append(emb)
                 last_q = best.confidence
 
-        if len(embeddings) < 3:
+        # Reducido a 2 muestras para tolerar cámaras con frames donde no se detecta rostro
+        # (movimiento, iluminación, blur). El liveness sigue validando que es persona real.
+        if len(embeddings) < 2:
             logger.warning(f"IP: {_ip(request)} - Enroll face: {len(embeddings)} muestras.")
             raise HTTPException(status_code=400, detail="not_enough_face_samples")
         lres = liveness.finalize()
         if not lres.passed:
+            log_liveness_failure(
+                request=request,
+                reasons=", ".join(lres.reasons),
+                enrollment=True,
+            )
+            log_authentication_event(
+                request=request, action="enroll_liveness_fail", outcome="failed",
+                severity="HIGH",
+                message=f"Liveness detection failed during enrollment: {', '.join(lres.reasons)}",
+                pid=0,
+            )
             logger.warning(f"IP: {_ip(request)} - Enroll face: liveness failed: {lres.reasons}")
             raise HTTPException(status_code=400, detail=f"liveness_failed: {lres.reasons}")
 
@@ -198,21 +215,42 @@ def register_biometric_routes(app) -> None:
             )
             for i, emb in enumerate(embeddings[:8])
         ]
-        
+
+        # Registro en VaultSessionStore para cookie session (zero-knowledge design)
+        session_store = get_vault_session_store(request)
+        first_emb = embeddings[0] if embeddings else None
+        # NOTA: first_emb es un np.ndarray; no evaluarlo como booleano
+        # (ValueError: truth value of an array is ambiguous). Usar `is not None`.
+        embedding_key = bytearray(first_emb) if first_emb is not None else bytearray(32)
+        session = VaultSession(
+            session_id=secrets.token_urlsafe(32),
+            vault_key=bytearray(32),  # derived later via /api/vault/unlock
+            vault_salt=b"",
+            embedding_key=embedding_key,
+            user_id=payload.username,
+            username=payload.username,
+        )
+        session_store.create(
+            vault_key=session.vault_key,
+            vault_salt=session.vault_salt,
+            embedding_key=session.embedding_key,
+            username=session.username,
+            user_id=session.user_id,
+        )
         # SOLUCIÓN: Guardar en la memoria temporal (RAM) en vez de intentar escribir al disco sin llave
         request.app.state.pending_biometrics = stored
-        
+
         logger.info(f"IP: {_ip(request)} - Enroll face OK: {len(stored)} muestras guardadas en memoria temporal.")
         return {
             "samples_accepted": len(stored),
             "liveness_score": lres.score,
             "quality": last_q,
         }
-        
+
     @app.post("/api/biometric/enroll/password", tags=["Biometric Auth"])
     def enroll_password(payload: EnrollPasswordRequest, request: Request):
         bstore = BiometricVaultStore()
-        
+
         # SOLUCIÓN: Recuperar las fotos de la memoria temporal
         stored = getattr(request.app.state, "pending_biometrics", None)
         if not stored:
@@ -227,8 +265,8 @@ def register_biometric_routes(app) -> None:
         master_key = derive_biometric_master_key(payload.master_password, salt_user)
         pepper = get_or_create_pepper()
         embedding_key = derive_embedding_key(master_key, salt_user, pepper)
-        set_embedding_key(embedding_key)
-        set_active_master_password(payload.master_password)
+        # NO usar set_embedding_key/set_active_master_password global (zero-knowledge session)
+        # La llave se deriva y se almacena en la sesión server-side vinculada a la cookie HttpOnly
 
         # SOLUCIÓN: Ahora que la llave de cifrado está generada, escribimos la bóveda en el disco duro
         vault = bstore.create(payload.username, stored)
@@ -239,10 +277,28 @@ def register_biometric_routes(app) -> None:
             salt=salt_user,
             verifier=_compute_verifier(master_key),
         )
-        
+
+        # Registro en VaultSessionStore para cookie session (zero-knowledge design)
+        session_store = get_vault_session_store(request)
+        session = VaultSession(
+            session_id=secrets.token_urlsafe(32),
+            vault_key=bytearray(32),  # derived later via /api/vault/unlock
+            vault_salt=b"",
+            embedding_key=bytearray(embedding_key),
+            user_id=vault.user_id,
+            username=vault.username,
+        )
+        session_store.create(
+            vault_key=session.vault_key,
+            vault_salt=session.vault_salt,
+            embedding_key=session.embedding_key,
+            username=session.username,
+            user_id=session.user_id,
+        )
+
         # Limpiar la memoria temporal por seguridad
-        request.app.state.pending_biometrics = None 
-        
+        request.app.state.pending_biometrics = None
+
         logger.warning(f"IP: {_ip(request)} - Enroll password OK para {payload.username}.")
         return {"ok": True}
 
@@ -305,10 +361,22 @@ def register_biometric_routes(app) -> None:
 
         if query_emb is None:
             _register_failure("biometric_login", ip)
+            log_authentication_event(
+                request=request, action="biometric_login_failure", outcome="failed",
+                severity="MEDIUM",
+                message="No face detected during biometric login",
+                pid=0,
+            )
             raise HTTPException(status_code=400, detail="no_face_detected")
         lres = liveness.finalize()
         if not lres.passed:
             _register_failure("biometric_login", ip)
+            log_authentication_event(
+                request=request, action="biometric_liveness_fail", outcome="failed",
+                severity="HIGH",
+                message=f"Liveness detection failed: {', '.join(lres.reasons)}",
+                pid=0,
+            )
             raise HTTPException(status_code=400, detail=f"liveness_failed:{lres.reasons}")
 
         try:
@@ -326,28 +394,33 @@ def register_biometric_routes(app) -> None:
         pre_auth = sm.create_pre_auth(vault.user_id, vault.username, ip)
         _register_success("biometric_login")
 
-        # Cargar los items de la bóveda clásica si la sesión de clave maestra está activa
-        items = []
-        master_pwd = get_active_master_password()
-        if master_pwd:
-            from app.main import VAULT_FILE
-            from app.FortiHash import decrypt_vault_data
-            if os.path.exists(VAULT_FILE):
-                try:
-                    with open(VAULT_FILE, "rb") as f:
-                        encrypted_bytes = f.read()
-                    items = decrypt_vault_data(master_pwd, encrypted_bytes)
-                except Exception as e:
-                    logger.error(f"Error descifrando bóveda tras Face ID: {e}")
+        # Establish vault cookie session: the embedding key and vault key material
+        # is legitimately available on the server. Set the HttpOnly cookie so the
+        # frontend can make authenticated /api/vault/* requests without sending passwords.
+        from fastapi.responses import JSONResponse
+        from app.main import set_session_cookie, SESSION_COOKIE_NAME
+        from app.vault_session import VaultSession, set_session_cookie as vss_set_cookie
 
-        return {
+        # Create vault session with embedding key as stand-in for vault key
+        session = VaultSession(
+            session_id=secrets.token_urlsafe(32),
+            vault_key=bytearray(emb_key),  # use embedding key as vault key stand-in
+            vault_salt=b"",  # will be populated on first unlock via /api/vault/unlock
+            embedding_key=bytearray(emb_key),
+            user_id=vault.user_id,
+            username=vault.username,
+        )
+
+        response = JSONResponse({
             "factor_passed": True,
             "liveness_score": lres.score,
             "pre_auth_token": pre_auth,
             "expires_at": time.time() + 30,
-            "items": items,
-            "master_password": master_pwd,
-        }
+        })
+        # Set vault session cookie indicating biometric authentication succeeded
+        # The session will be fully established on /api/vault/unlock or subsequent calls
+        vss_set_cookie(response, session)
+        return response
 
     @app.post("/api/biometric/login/password", tags=["Biometric Auth"])
     def login_password(payload: LoginPasswordRequest, request: Request):
@@ -370,12 +443,17 @@ def register_biometric_routes(app) -> None:
         if not constant_time_compare(actual, expected):
             from app.main import _register_failure
             _register_failure("biometric_login", ip)
+            log_authentication_event(
+                request=request, action="biometric_wrong_password", outcome="failed",
+                severity="HIGH",
+                message="Wrong biometric password provided",
+                pid=0,
+            )
             raise HTTPException(status_code=401, detail="wrong_password")
 
         pepper = get_or_create_pepper()
         embedding_key = derive_embedding_key(master_key, salt, pepper)
         set_embedding_key(embedding_key)
-        set_active_master_password(payload.master_password)
 
         sm.consume_pre_auth(payload.pre_auth_token)
         sid, sess = sm.create_session(
@@ -415,17 +493,17 @@ def register_biometric_routes(app) -> None:
             "integrity_ok": bstore.verify_integrity(),
             "model_loaded": BiometricEngine._instance is not None,
         }
-    
+
     @app.post("/api/biometric/enroll/second_profile", tags=["Biometric Auth"])
     def enroll_second_profile(payload: EnrollFaceRequest, request: Request):
         # Verifica que la sesión biométrica ya esté desbloqueada por el Perfil 1
         emb_key = get_embedding_key()
         if not emb_key:
             raise HTTPException(status_code=401, detail="Debes desbloquear la bóveda primero para agregar un perfil.")
-            
+
         bstore = BiometricVaultStore()
         vault = bstore.load(emb_key)
-        
+
         # Limitar a máximo 2 perfiles (asumiendo ~8 fotos por perfil)
         if len(vault.embeddings) >= 16:
             raise HTTPException(status_code=400, detail="Límite máximo de 2 perfiles alcanzado.")
@@ -442,14 +520,17 @@ def register_biometric_routes(app) -> None:
             raise HTTPException(status_code=400, detail="No se detectó el rostro claramente.")
 
         # Guardar la biometría del Perfil 2 en la misma bóveda
+        # NOTA: liveness/quality no se re-evalúan aquí; se marcan como 0.0
+        # para indicar que no se realizó un check de liveness independiente,
+        # diferentemente al enroll/face que sí verifica liveness consecutivo.
         stored = [
             StoredEmbedding(
                 id=f"profile2_{int(time.time()*1e6)}_{i}",
                 embedding=emb.tolist(),
                 captured_at=time.time(),
                 challenge_id=payload.challenge_id,
-                liveness_score=1.0,
-                quality=1.0,
+                liveness_score=0.0,
+                quality=0.0,
                 source="profile_2"
             )
             for i, emb in enumerate(new_embeddings[:8])

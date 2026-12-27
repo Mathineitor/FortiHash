@@ -1,0 +1,20 @@
+{
+  "/home/thiago/Escritorio/promt.txt": {
+    "ruta": "/home/thiago/Escritorio/promt.txt",
+    "sha256": "f7bb9dede8e456eb266fc47e247daef3914b9b9d42b3d23ddb165736776deeff",
+    "permisiones_octal": "0o644",
+    "timestamp": 1798082786.9739087
+  },
+  "/home/thiago/.local/share/Steam/steamapps/common/Terraria/changelog.txt": {
+    "ruta": "/home/thiago/.local/share/Steam/steamapps/common/Terraria/changelog.txt",
+    "sha256": "d44c3b869320159414961a9b33f96ae605d2511b6adeb38b7ad8eb650fd6852b",
+    "permisiones_octal": "0o755",
+    "timestamp": 1798069448.5678859
+  },
+  "/home/thiago/.local/share/Steam/steamapps/common/Terraria/Terraria.png": {
+    "ruta": "/home/thiago/.local/share/Steam/steamapps/common/Terraria/Terraria.png",
+    "sha256": "01f3a5049d72efcc23a55df97e54fd219bcaa983ee18f9b6f7d063894029a48b",
+    "permisiones_octal": "0o755",
+    "timestamp": 1798069479.6291952
+  }
+}
