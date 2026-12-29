@@ -25,8 +25,8 @@ JSONL_PATH = LOG_DIR / "security_events.jsonl"
 # Ensure logs/ directory exists at import time
 try:
     LOG_DIR.mkdir(parents=True, exist_ok=True)
-    # Set restrictive permissions: owner rw, no group/other write
-    os.chmod(str(LOG_DIR), 0o750)
+    # Set restrictive permissions: owner-only access (rwx), no group/other
+    os.chmod(str(LOG_DIR), 0o700)
 except OSError:
     pass
 

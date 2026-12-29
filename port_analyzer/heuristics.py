@@ -89,7 +89,7 @@ def evaluate_port(port: int, port_info: Dict, process_name: str, proc_path: str 
     # 7. Proceso desde carpeta temporal
     if proc_path:
         p = proc_path.lower().replace("\\", "/")
-        bad_paths = ["/tmp/", "c:/users/", "c:/temp", "c:/windows/temp", "appdata/local/temp", "downloads/"]
+        bad_paths = ["/tmp/", "c:/users/", "c:/temp", "c:/windows/temp", "appdata/local/temp", "downloads/"]  # nosec B108
         if is_windows and process_name:
             proc_lower_name = process_name.lower()
             if proc_lower_name not in TRUSTED_APP_NAMES:

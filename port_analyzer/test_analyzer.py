@@ -19,7 +19,7 @@ print("\n🧪 Test heurística (casos simulados):")
 tests = [
     (4444, KNOWN_PORTS[4444], "unknown.exe", "C:/Users/Downloads/random.exe"),
     (3389, KNOWN_PORTS[3389], "svchost.exe", "C:/Windows/System32/svchost.exe"),
-    (99999, {}, "python.exe", "/tmp/server.py"),
+    (99999, {}, "python.exe", "/tmp/server.py"),  # nosec B108
     (4444, KNOWN_PORTS[4444], "lsass.exe", "C:/Users/Public/lsass.exe"),
     (80, KNOWN_PORTS[80], "nginx", "/usr/sbin/nginx"),
 ]

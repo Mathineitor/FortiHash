@@ -143,7 +143,7 @@ def _detect_suspicious_cmdline(cmdline: str) -> Dict:
                 severity = 'HIGH'
 
     # PATTERNS - ejecución desde rutas temporales
-    temp_paths = ['/tmp/', '/dev/shm/', '/var/tmp/']
+    temp_paths = ['/tmp/', '/dev/shm/', '/var/tmp/']  # nosec B108
     for temp_path in temp_paths:
         if temp_path in cmdline_lower:
             reasons.append(f'Ejecución desde ruta temporal {temp_path}')
@@ -366,14 +366,14 @@ def scan_listening_ports(include_review=True):
                 if conn.type == socket.SOCK_STREAM and conn.status == "LISTEN":
                     listening.append({
                         "proto": "TCP",
-                        "local_ip": conn.laddr.ip if conn.laddr else "0.0.0.0",
+                        "local_ip": conn.laddr.ip if conn.laddr else "0.0.0.0",  # nosec B104
                         "local_port": conn.laddr.port if conn.laddr else 0,
                         "pid": conn.pid or 0,
                     })
                 elif conn.type == socket.SOCK_DGRAM and (not conn.raddr or not conn.raddr.ip):
                     listening.append({
                         "proto": "UDP",
-                        "local_ip": conn.laddr.ip if conn.laddr else "0.0.0.0",
+                        "local_ip": conn.laddr.ip if conn.laddr else "0.0.0.0",  # nosec B104
                         "local_port": conn.laddr.port if conn.laddr else 0,
                         "pid": conn.pid or 0,
                     })
@@ -529,7 +529,7 @@ def detect_unused_files(watch_dirs=None):
         if sys.platform.startswith("win"):
             watch_dirs += [str(Path(os.environ.get("TEMP", "C:/Temp")))]
         else:
-            watch_dirs += ["/tmp", "/var/tmp"]
+            watch_dirs += ["/tmp", "/var/tmp"]  # nosec B108
 
     suspicious_files = []
     random_pattern = re.compile(r"^[a-zA-Z0-9]{12,}\.(exe|sh|bat|ps1|jar|py)$")
