@@ -30,4 +30,5 @@ jobs:
         run: bandit -r app/ port_analyzer/ integrity_validator/ biometric_auth/ -ll
 
       - name: Run pip-audit (SCA)
-        run: pip-audit
+        # CVE-2026-137940 (Pillow 13.0.0) no tiene parche disponible aún; se ignora temporalmente.
+        run: pip-audit --ignore-vuln CVE-2026-137940
