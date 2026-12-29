@@ -1,42 +1,89 @@
-# Entornos virtuales y variables
-venv/
-env/
-.venv/
-.env
-.env.*
+# =============================================================================
+# FortiHash v2.0 — .gitignore
+# Nada de lo siguiente debe commitearse: secretos, vaults, logs/SIEM,
+# entornos, caches, modelos de IA, notas personales y basuras del SO.
+# =============================================================================
 
-# Caches y compilados de Python
+# --- Entornos virtuales y empaquetado Python ---
+venv/
+.venv/
+env/
+.env/
+.venv*/
 __pycache__/
 *.py[cod]
 *$py.class
+*.so
 .pytest_cache/
 .ruff_cache/
 .mypy_cache/
+.coverage
+htmlcov/
+.tox/
+.eggs/
+*.egg-info/
+build/
+dist/
+*.whl
+.python-version
 
-# Bóvedas locales, secretos y datos biométricos
+# --- Variables de entorno y secretos (nunca al repo) ---
+.env
+.env.*
+.env.local
+!env.example
+*.secret
+*.key
+*.pem
+
+# --- Bóvedas, secretos y datos biométricos (Zero-Knowledge: nunca al repo) ---
 *.enc
 *.meta
 *.db
 *.sqlite3
+*.sqlite
 vault.json
+app/vault.enc
 biometric_vault.enc
 biometric_vault.meta
 biometric_password_verifier.json
 .fortihash_biometric_pepper
+.fortihash_*
 
-# Modelos de IA descargados en local (evita subir archivos pesados)
+# --- Modelos de IA descargados localmente (archivos pesados) ---
 models/
 *.onnx
+*.pb
+*.ckpt
 
-# Logs de auditoría
+# --- Logs de auditoría y telemetría SIEM (se generan en cada máquina) ---
 *.log
 audit.log
+logs/
+logs/*.jsonl
+logs/security_events.jsonl
 
-# Notas personales y configuraciones de editor
+# --- Baseline de integridad FIM (se regenera en cada máquina) ---
+fim_baseline.json
+
+# --- Notas personales y borradores de trabajo ---
 Razon.txt
+"Funcionamineto de siem.txt"
+Funcionamineto de siem.txt
+*de siem*
+*siem*
+*notas*
+*borrador*
+*trabajo*
+
+# --- Configuración de editores / IDE ---
 .vscode/
 .idea/
+*.swp
+*.swo
+*~
 
-# Archivos del sistema operativo
+# --- Archivos del sistema operativo ---
 .DS_Store
 Thumbs.db
+desktop.ini
